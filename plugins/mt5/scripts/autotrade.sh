@@ -195,10 +195,15 @@ case "${1:-}" in
     log "runner started: a check $AFTER_CLOSE s after each candle close of the active Claude strategies"
     # Every minute it reads the library again, so strategies activated, paused or changed meanwhile
     # count from their next candle close, without restarting anything.
-    target="" due="" idle=""
+    target="" due="" idle="" watched=0
     while true; do
       # Robots activated or paused since: restart MT5 with exactly the active ones.
       out="$("${ROBOTS[@]}" apply --if-changed 2>&1)" && [ -n "$out" ] && log "$out"
+      # Every 5 minutes: robots that should run are running (MT5 started, robots loaded).
+      if (( $(date +%s) - watched >= 300 )); then
+        watched="$(date +%s)"
+        out="$("${ROBOTS[@]}" watch 2>&1)" && [ -n "$out" ] && log "$out"
+      fi
       now="$(date +%s)"
       if [ -n "$target" ] && (( now >= target )); then
         check "" "$due" || true
@@ -324,7 +329,7 @@ NEXT
       echo "skipped, by reason:"
       cat "${files[@]}" | grep -E 'no check|skipped' | cut -c21- | sort | uniq -c | sed 's/^/  /'
       echo "limits and errors met (count):"
-      cat "${files[@]}" | grep -oE '\b(DAILY_LOSS_LIMIT|POSITION_LIMIT|DAILY_LIMIT|VOLUME_LIMIT|STOPPED|MARKET_CLOSED|NO_MONEY|OUTCOME_UNKNOWN|ORDER_REJECTED|MT5_NOT_CONNECTED|NOT_LOGGED_IN|AUTOTRADING_DISABLED|SYMBOL_BUSY|STRATEGY_[A-Z_]+|NOT_YOURS)\b' | sort | uniq -c | sed 's/^/  /'
+      cat "${files[@]}" | grep -oE '\b(DAILY_LOSS_LIMIT|POSITION_LIMIT|DAILY_LIMIT|VOLUME_LIMIT|STOPPED|MARKET_CLOSED|NO_MONEY|OUTCOME_UNKNOWN|ORDER_REJECTED|MT5_NOT_CONNECTED|NOT_LOGGED_IN|AUTOTRADING_DISABLED|SYMBOL_BUSY|STRATEGY_[A-Z_]+|NOT_YOURS|ROBOT_NOT_LOADED)\b' | sort | uniq -c | sed 's/^/  /'
       echo "claude errors (login, usage limit...):"
       cat "${files[@]}" | grep -iE 'not logged in|please run /login|usage limit|rate limit|authentication|invalid api key' | tail -n 3 | sed 's/^/  /'
     fi

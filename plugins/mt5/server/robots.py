@@ -80,11 +80,13 @@ def check_code(code):
         raise RobotError("INVALID_REQUEST", "The code is over 200000 characters.")
     plain = re.sub(r"//[^\n]*|/\*.*?\*/", " ", code, flags=re.S)  # comments may mention anything
     plain = re.sub(r'"(\\.|[^"\\])*"', '""', plain)                 # and so may strings
-    problems = [why for pattern, why in FORBIDDEN if re.search(pattern, plain)]
+    problems = ["it uses " + why for pattern, why in FORBIDDEN if re.search(pattern, plain)]
     if not re.search(r"\b(void|int)\s+OnTick\s*\(", plain) and not re.search(r"\bvoid\s+OnTimer\s*\(", plain):
-        problems.append("no OnTick (or OnTimer): a robot needs one")
+        problems.append("it has no OnTick (or OnTimer): a robot needs one")
+    if not re.search(r"\bClaudeNewBar\s*\(", plain):
+        problems.append("it never calls ClaudeNewBar: call it first in OnTick (it also tells the plugin when a finishing robot is done)")
     if problems:
-        raise RobotError("CODE_REFUSED", "The plugin does not compile this code: it uses " + "; ".join(problems) + ". Use the Claude* functions of the Guard (/mt5:robot lists them).")
+        raise RobotError("CODE_REFUSED", "The plugin does not compile this code: " + "; ".join(problems) + ". See /mt5:robot for the Guard's Claude* functions and the rules.")
 
 
 def header(meta, settings):
@@ -337,6 +339,9 @@ def set_finishing(terminal, sid, on):
     folder = os.path.join(terminal.commondata_path, "Files", FOLDER)
     os.makedirs(folder, exist_ok=True)
     flag = os.path.join(folder, sid + ".finishing")
+    done = os.path.join(folder, sid + ".finished")
+    if os.path.exists(done):
+        os.remove(done)  # from an earlier time it finished
     if on:
         with open(flag, "w") as f:
             f.write("finishing\n")

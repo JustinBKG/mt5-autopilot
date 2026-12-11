@@ -34,11 +34,21 @@ If another **active** strategy already trades one of these symbols, say so: only
 
 Before saving, take a **rough look** with `get_indicators` (the strategy's indicators, `last` up to 100) and `get_candles` for prices: how often would the entry rule have fired, and how would two or three of those trades have gone? Say clearly that this is a rough look, not a real backtest: it ignores spreads, slippage and many cases. If the rule never fires, or fires on almost every candle, say so and suggest a fix.
 
+## Who executes it: Claude or a robot
+
+Before saving, ask the user, in these words or close:
+
+> Who should execute this strategy?
+> - **Claude**: after each candle close Claude reads the market and decides by your rules. It can apply rules that need some judgment. Each check uses your Claude usage (24 checks a day on H1).
+> - **A robot**: an Expert Advisor inside MT5 follows the rules exactly, on every price, with no Claude usage once built. The rules must be fully exact, and it is backtested before it can trade.
+
+Suggest one: a robot when every rule is already exact (indicators, numbers), Claude when a rule needs judgment or they want to try ideas quickly. Their answer sets `executor` (`claude` or `robot`). With `robot`, first make any rule that needs judgment exact, with them. A strategy's executor can be changed later only while it is not active.
+
 ## Save it
 
 Save it with `save_strategy`:
 - `id`: short, lowercase, with dashes, from its name (for example `trend-eurusd`); keep the id when improving one.
-- `name`, `symbols` (exact broker names), `timeframe`, `executor` `claude`, and `limits` from point 8.
+- `name`, `symbols` (exact broker names), `timeframe`, `executor` (their choice above), and `limits` from point 8.
 - `text`: the rules, in the user's words wherever possible, in this shape:
 
 ```markdown
@@ -65,9 +75,18 @@ Timeframe: H1, closed candles only
 
 Improving a strategy makes a new version and keeps the old one. If it is active, the new version applies from its next check: say so.
 
-A new strategy is saved as a **draft**: it does not trade. Then tell the user the last steps, which only they do:
-1. Try one check while watching: activate it, then `mt5 autotrade once` in a terminal, and read it with `mt5 status`.
-2. Activate it: `mt5 strategy activate <id>`, or ask in `/mt5:strategies`. Unattended trading must be on: `/plugin` → **mt5** → **configure** → `unattended_trading`.
-3. Start on a **demo** account and run it for days before anything else.
+A new strategy is saved as a **draft**: it does not trade. Then tell the user the last steps, which only they do.
+
+**Executed by Claude:**
+1. Activate it: `mt5 strategy activate <id>`, or ask in `/mt5:strategies`. Unattended trading must be on: `/plugin` → **mt5** → **configure** → `unattended_trading`.
+2. Try one check while watching: `mt5 autotrade once` in a terminal, then `mt5 status`.
+3. Keep it running: `mt5 autotrade install`.
+
+**Executed by a robot:**
+1. Build it: `/mt5:robot <id>` (Claude writes the robot, the plugin compiles and backtests it). Offer to start it right away.
+2. Once tested, activate it: `mt5 strategy activate <id>`, then `mt5 robots apply` (MT5 restarts with it) and `mt5 robots` to see it loaded. Unattended trading must be on.
+3. Keep it supervised: `mt5 autotrade install` (it also keeps robots loaded).
+
+Either way: start on a **demo** account and run it for days before anything else.
 
 Never activate a strategy, turn settings on or start the runner yourself.

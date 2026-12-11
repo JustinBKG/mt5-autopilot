@@ -779,6 +779,7 @@ class Robots(unittest.TestCase):
         for bad, why in [(ROBOT.replace("ClaudeBuy(", "OrderSend("), "OrderSend"), (ROBOT + "\nCTrade t;", "CTrade"),
                          ("#include <Trade/Trade.mqh>\n" + ROBOT, "Trade library"), ('#import "kernel32.dll"\n' + ROBOT, "#import"),
                          (ROBOT + "\n#define CLAUDE_MAX_VOLUME 5", "CLAUDE_"), (ROBOT.replace("OnTick", "OnTock"), "OnTick"),
+                         (ROBOT.replace("ClaudeNewBar(_Symbol, CLAUDE_TIMEFRAME)", "true"), "ClaudeNewBar"),
                          (ROBOT + '\nvoid f() { WebRequest("GET", "x", "", 0, a, b, c); }', "network"),
                          (ROBOT + "\nvoid g() { ClaudeOpen_(ORDER_TYPE_BUY, _Symbol, 1, 0, 0, 0, 0, \"\"); }", "internal")]:
             text, err = self.compile(bad)
@@ -956,6 +957,58 @@ class RobotProfile(unittest.TestCase):
         start = (self.mt5 / "claude-start.ini").read_text()
         self.assertIn("ProfileLast=Euro", start, "the user's own profile comes back")
         self.assertNotIn("Enabled=1", start)
+
+    def logs(self, journal, robot):
+        day = __import__("time").strftime("%Y%m%d")
+        for sub, lines in (("logs", journal), (os.path.join("MQL5", "logs"), robot)):
+            (self.mt5 / sub).mkdir(parents=True, exist_ok=True)
+            (self.mt5 / sub / f"{day}.log").write_text("\r\n".join(lines) + "\r\n", encoding="utf-16")
+
+    def test_summary_and_missing_robots(self):
+        self.settings(allow_trading=True, unattended_trading=True)
+        self.logs(["AA\t0\t00:00:01.000\tTerminal\tMetaTrader 5 x64 build 6380 started for MetaQuotes Ltd.",
+                   "AB\t0\t00:00:05.000\tExperts\texpert gold-robot (XAUUSD,H4) loaded successfully"],
+                  ["CC\t0\t09:00:00.000\tgold-robot (XAUUSD,H4)\tClaudeMT5 OPENED ORDER_TYPE_BUY XAUUSD 0.01 lots",
+                   "CC\t0\t13:00:00.000\tgold-robot (XAUUSD,H4)\tClaudeMT5 REFUSED DAILY_LOSS_LIMIT: today's result -30.00",
+                   "CC\t0\t13:00:01.000\tgold-robot (XAUUSD,H4)\tClaudeMT5 REFUSED DAILY_LOSS_LIMIT: today's result -31.00",
+                   "CC\t0\t14:00:00.000\tgold-robot (XAUUSD,H4)\tarray out of range in 'gold-robot.mq5' (40,12)",
+                   "CC\t0\t14:00:00.000\tother (EURUSD,H1)\tClaudeMT5 OPENED something"])
+        out = self.run_py("print(activity(mt5_folder(), 'gold-robot', 1)); print(missing(mt5_folder(), wanted(mt5_folder())[0]))")
+        self.assertIn("{'opened': 1, 'refused daily_loss_limit': 2}", out)
+        self.assertIn("array out of range", out)
+        self.assertIn("{'loaded': 1, 'removed': 0}", out)
+        self.assertTrue(out.strip().endswith("[]"), "loaded: nothing missing")
+        out = subprocess.run([sys.executable, str(ROBOTS_CLI), "summary", "2"], capture_output=True, text=True, env=self.env, timeout=30).stdout
+        self.assertIn("gold-robot: active, live v3, XAUUSD,XAGUSD H4", out)
+        self.assertIn("opened 1, refused daily_loss_limit 2", out)
+        self.assertIn("ATTENTION: gold-robot was refused by limits: daily_loss_limit 2x", out)
+        self.assertIn("ATTENTION: gold-robot printed errors", out)
+        # removed from MT5 later: missing
+        self.logs(["AA\t0\t00:00:01.000\tTerminal\tMetaTrader 5 x64 build 6380 started for MetaQuotes Ltd.",
+                   "AB\t0\t00:00:05.000\tExperts\texpert gold-robot (XAUUSD,H4) loaded successfully",
+                   "AC\t0\t00:10:00.000\tExperts\texpert gold-robot (XAUUSD,H4) removed"], [])
+        out = self.run_py("print(missing(mt5_folder(), wanted(mt5_folder())[0]))")
+        if __import__("time").localtime().tm_hour * 3600 > 600:  # MT5 "started" at 00:00:01 today, over 3 minutes ago
+            self.assertIn("['gold-robot']", out)
+
+    def test_finished_robot_is_settled_and_leaves(self):
+        self.settings(allow_trading=True, unattended_trading=True)
+        meta = library.get(str(self.base), "gold-robot")
+        meta.update(status="finishing", then="retired")
+        (self.base / "strategies" / "gold-robot" / "strategy.json").write_text(json.dumps(meta))
+        common = self.prefix / "drive_c" / "users" / os.environ.get("USER", "x") / "AppData" / "Roaming" / "MetaQuotes" / "Terminal" / "Common" / "Files" / "ClaudeMT5"
+        common.mkdir(parents=True)
+        out = self.run_py("print(settle_finished()); print(signature(wanted(mt5_folder())[0]))")
+        self.assertIn("[]", out, "not finished yet: nothing settled")
+        self.assertIn("gold-robot:v3", out, "a finishing robot keeps running")
+        (common / "gold-robot.finishing").write_text("x")
+        (common / "gold-robot.finished").write_text("x")
+        out = self.run_py("print(settle_finished()); print(signature(wanted(mt5_folder())[0]))")
+        self.assertIn("gold-robot finished its open trades: it is retired now", out)
+        self.assertTrue(out.strip().endswith("none"), "it leaves MT5 at the next apply")
+        self.assertEqual(library.get(str(self.base), "gold-robot")["status"], "retired")
+        self.assertFalse((common / "gold-robot.finished").exists())
+        self.assertFalse((common / "gold-robot.finishing").exists())
 
     def test_status_text(self):
         self.settings(allow_trading=True, unattended_trading=True)

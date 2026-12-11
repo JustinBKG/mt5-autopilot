@@ -110,9 +110,18 @@ Claude can trade by **your written strategies** while you are away. Nothing chan
 6. **Come back and ask**: **`/mt5:report 3`** gives the last 3 days: the net result from the broker,
    per strategy, trades won and lost, open positions, checks run and anything that needs attention.
 
-**Emergency stop:** `mt5 stop`. The server refuses every new order and the runner makes no more checks,
-until `mt5 resume`. The Algo Trading button in MT5 also stops all trading at once.
-`mt5 autotrade uninstall` removes the background service.
+**Stopping**, from gentlest to strongest. Open positions are never closed by any of these: they keep
+their stop loss and take profit at the broker. To close them, ask Claude ("close all my positions").
+
+| | What happens |
+|---|---|
+| Pause or retire one strategy (`mt5 strategy pause <id>`, `/mt5:strategies`) | It opens nothing new and manages its open trades until they close, then it is paused (a robot then leaves MT5 by itself) |
+| `unattended_trading` off | No more Claude checks; robots leave MT5 at its next restart (the runner, within a minute). Nobody manages the open positions any more |
+| `mt5 stop` (undo: `mt5 resume`) | At once: no new order from anyone, Claude or robot. Robots may still close and adjust their own trades |
+| Algo Trading button off in MT5 | Robots can do nothing at all, and the plugin refuses every trade, even the ones you confirm |
+
+`mt5 autotrade uninstall` removes the background service: no more Claude checks or supervision, but
+robots already in MT5 keep trading while MT5 runs.
 
 ### Robots
 

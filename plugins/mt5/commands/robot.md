@@ -8,7 +8,7 @@ Build a **robot** for the user: an MQL5 Expert Advisor that follows one of their
 ## 1. The strategy
 
 Call `list_strategies` (with `include_text`).
-- A strategy with executor `robot` that they named: improve its robot.
+- A strategy with executor `robot` that they named (for example just written with `/mt5:strategy`): build or improve its robot.
 - A Claude strategy they want as a robot: create a **new** strategy with `save_strategy`, the same rules, symbols, timeframe and limits, executor `robot`, and an id ending in `-robot` (the Claude one stays as it is). Ask first.
 - No strategy yet: write one with them first, as `/mt5:strategy` does, with executor `robot`.
 
@@ -20,7 +20,7 @@ One MQL5 Expert Advisor with `OnInit`, `OnTick` (and `OnDeinit` if it frees hand
 
 - **Trade only through the Guard's functions.** The plugin refuses code that uses `OrderSend`, `CTrade`, `#include <Trade/...>`, `#import`, network functions, `FILE_COMMON`, `#define CLAUDE_...` or functions ending in `_`.
 - Prices for `sl`, `tp` and pending orders are **prices**, not points. Every new order needs a stop loss (unless the user turned `require_stop_loss` off).
-- Decide on **closed** candles: call `ClaudeNewBar(_Symbol, CLAUDE_TIMEFRAME)` first in `OnTick` and return when it is false; read indicators at shift 1 (the candle that just closed) with `iMA`, `iRSI`, `iATR`, `iMACD`, `iBands`… and `CopyBuffer`.
+- Decide on **closed** candles: call `ClaudeNewBar(_Symbol, CLAUDE_TIMEFRAME)` first in `OnTick` (required: it also tells the plugin when a paused robot has finished its trades) and return when it is false; read indicators at shift 1 (the candle that just closed) with `iMA`, `iRSI`, `iATR`, `iMACD`, `iBands`… and `CopyBuffer`.
 - Manage before you add: first apply exits to its own positions, then look for entries.
 - Keep the strategy's numbers as `input` variables, so a backtest shows what was used.
 

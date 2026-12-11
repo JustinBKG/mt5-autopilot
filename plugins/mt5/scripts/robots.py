@@ -4,6 +4,9 @@
     robots.py apply        make MT5 run exactly the working robots: write the plugin's chart profile
                            and start settings, then restart MT5 (about 2 minutes) if they changed
     robots.py apply --if-changed   the same, but do nothing when nothing changed (the runner)
+    robots.py summary [days]       what each robot did in the last days (default 1), for /mt5:report
+    robots.py watch                the runner's supervision: start MT5 if robots should run and it
+                                   does not; reload robots missing from MT5 (at most once an hour)
 
 A working robot: a strategy with executor robot, status active or finishing, put live (its
 backtested .ex5 frozen in MQL5/Experts/ClaudeMT5/live). Robots run only while the plugin's
@@ -68,6 +71,30 @@ def wanted(folder):
         if os.path.exists(os.path.join(folder, "MQL5", "Experts", "ClaudeMT5", "live", meta["id"] + ".ex5")):
             out.append(meta)
     return out, None
+
+
+def common_files():
+    """MT5's common folder (shared by all terminals), where the Guard's flags are."""
+    user = os.environ.get("USER") or os.path.basename(os.path.expanduser("~"))
+    return os.path.join(PREFIX, "drive_c", "users", user, "AppData", "Roaming", "MetaQuotes", "Terminal", "Common", "Files", "ClaudeMT5")
+
+
+def settle_finished():
+    """Finishing robots that reported all their trades closed take their next status (paused or
+    retired); apply then takes them out of MT5. Returns lines to log."""
+    out = []
+    folder = common_files()
+    for meta in library.load_all(BASE):
+        done = os.path.join(folder, meta["id"] + ".finished")
+        if meta["executor"] != "robot" or not os.path.exists(done):
+            continue
+        status = library.finish(BASE, meta["id"])
+        for name in (done, os.path.join(folder, meta["id"] + ".finishing")):
+            if os.path.exists(name):
+                os.remove(name)
+        if status:
+            out.append(f"{meta['id']} finished its open trades: it is {status} now, and leaves MT5.")
+    return out
 
 
 def signature(robots):
@@ -150,6 +177,66 @@ def loaded(folder, sid):
     return state
 
 
+def log_files(folder, sub, days):
+    """MT5's daily logs (sub: "logs" for the journal, "MQL5/logs" for what robots print), oldest first."""
+    out = []
+    for back in range(days - 1, -1, -1):
+        path = os.path.join(folder, sub, time.strftime("%Y%m%d", time.localtime(time.time() - back * 86400)) + ".log")
+        if os.path.exists(path):
+            out.append(path)
+    return out
+
+
+PROBLEM = re.compile(r"critical error|array out of range|zero divide|invalid pointer|initialization failed|OnInit .*failed|cannot load", re.I)
+
+
+def activity(folder, sid, days):
+    """What a robot printed and what MT5's journal says about it, over the last days."""
+    counts, problems, journal = {}, [], {"loaded": 0, "removed": 0}
+    for path in log_files(folder, os.path.join("MQL5", "logs"), days):
+        for line in read_utf16(path).splitlines():
+            if f"\t{sid} (" not in line:
+                continue
+            match = re.search(r"ClaudeMT5 (OPENED|CLOSED|REFUSED [A-Z_]+)", line)
+            if match:
+                key = match.group(1).lower()
+                counts[key] = counts.get(key, 0) + 1
+            elif PROBLEM.search(line):
+                problems.append(line.split("\t")[-1].strip()[:160])
+    for path in log_files(folder, "logs", days):
+        for line in read_utf16(path).splitlines():
+            if re.search(r"expert " + re.escape(sid) + r" \(.*\) loaded successfully", line):
+                journal["loaded"] += 1
+            elif re.search(r"expert " + re.escape(sid) + r" \(.*\) removed", line) or (sid in line and PROBLEM.search(line)):
+                if "removed" in line:
+                    journal["removed"] += 1
+                else:
+                    problems.append(line.split("\t")[-1].strip()[:160])
+    return counts, problems[-5:], journal
+
+
+def started_ago(folder):
+    """Seconds since MT5 last started (by its journal); a large number if not today."""
+    for line in reversed(journal_lines(folder)):
+        match = re.search(r"\t(\d\d):(\d\d):(\d\d)\.\d+\tTerminal\tMetaTrader 5 .* started", line)
+        if match:
+            h, m, sec = map(int, match.groups())
+            now = time.localtime()
+            return (now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec) - (h * 3600 + m * 60 + sec)
+    return 10 ** 6
+
+
+def missing(folder, robots):
+    """Robots that should run but MT5 has not loaded (only once MT5 had 3 minutes to load them)."""
+    if started_ago(folder) < 180:
+        return []
+    return [m["id"] for m in robots if loaded(folder, m["id"]) is not True]
+
+
+def mt5_running():
+    return subprocess.run(["pgrep", "-f", "MetaTrader 5.terminal64\\.exe"], capture_output=True).returncode == 0
+
+
 def today_activity(folder, sid):
     path = os.path.join(folder, "MQL5", "logs", time.strftime("%Y%m%d") + ".log")
     counts = {}
@@ -167,6 +254,8 @@ def apply(only_if_changed):
     if not folder:
         print("MT5 is not installed: mt5 install")
         return 1
+    for line in settle_finished():
+        print(line)
     robots, why = wanted(folder)
     sig = signature(robots)
     before = open(APPLIED).read().strip() if os.path.exists(APPLIED) else "none"
@@ -187,6 +276,70 @@ def apply(only_if_changed):
         for meta in robots:
             state = loaded(folder, meta["id"])
             print(f"  {meta['id']}: " + {True: "loaded", False: "removed", None: "not seen in MT5's journal yet (mt5 robots shows it later)"}[state])
+    return 0
+
+
+def summary(days):
+    folder = mt5_folder()
+    if not folder:
+        print("robots: MT5 is not installed")
+        return 0
+    robots, why = wanted(folder)
+    shown = [m for m in library.load_all(BASE) if m["executor"] == "robot" and (m in library.working_robots(BASE) or any(activity(folder, m["id"], days)[0].values()))]
+    print(f"robots: {len(library.working_robots(BASE))} active or finishing" + (f"; they do not run now: {why}" if why and library.working_robots(BASE) else ""))
+    attention = []
+    for meta in shown:
+        counts, problems, journal = activity(folder, meta["id"], days)
+        state = loaded(folder, meta["id"])
+        working = meta in library.working_robots(BASE)
+        done = ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no trade activity"
+        print(f"  {meta['id']}: {meta['status']}, live v{(meta.get('live') or {}).get('robot_version', '-')}, {','.join(meta['symbols'])} {meta['timeframe']}; "
+              f"in MT5 now: {'loaded' if state else 'NOT loaded' if working else 'not running'}; last {days} day(s): {done}; "
+              f"loaded {journal['loaded']}x, removed {journal['removed']}x")
+        for problem in problems:
+            print(f"    problem: {problem}")
+        if working and not why and state is not True and mt5_running():
+            attention.append(f"{meta['id']} should run but is not loaded in MT5 (the runner reloads it; or: mt5 robots apply)")
+        if working and not mt5_running():
+            attention.append(f"MT5 is not running, so {meta['id']} is not trading (the runner starts MT5; or: mt5 start)")
+        if problems:
+            attention.append(f"{meta['id']} printed errors (above): its code may need a fix (/mt5:robot {meta['id']})")
+        refused = {k: v for k, v in counts.items() if k.startswith("refused")}
+        if refused:
+            attention.append(f"{meta['id']} was refused by limits: " + ", ".join(f"{k[8:]} {v}x" for k, v in refused.items()))
+    for line in dict.fromkeys(attention):
+        print(f"  ATTENTION: {line}")
+    return 0
+
+
+WATCH = os.path.join(BASE, "robots-watch")
+
+
+def watch():
+    """The runner's supervision, every few minutes: robots should run, so MT5 should run with them."""
+    folder = mt5_folder()
+    if not folder:
+        return 0
+    robots, _ = wanted(folder)
+    if not robots:
+        return 0
+    if not mt5_running():
+        print("MT5 was not running while robots should: starting it.")
+        subprocess.run(["bash", os.path.join(HERE, "..", "setup", "start-mt5.sh")], capture_output=True)
+        return 0
+    gone = missing(folder, robots)
+    if not gone:
+        return 0
+    last = os.path.getmtime(WATCH) if os.path.exists(WATCH) else 0
+    if time.time() - last < 3600:
+        return 0
+    with open(WATCH, "w") as f:
+        f.write(" ".join(gone) + "\n")
+    print(f"ROBOT_NOT_LOADED {' '.join(gone)}: reloading MT5 with its robots (at most once an hour).")
+    with open(os.path.join(BASE, "run.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        write_files(folder, robots)
+        restart_mt5(folder)
     return 0
 
 
@@ -219,5 +372,10 @@ if __name__ == "__main__":
         sys.exit(status())
     if args[0] == "apply":
         sys.exit(apply("--if-changed" in args))
+    if args[0] == "summary":
+        days = int(args[1]) if len(args) > 1 and args[1].isdigit() and 1 <= int(args[1]) <= 90 else 1
+        sys.exit(summary(days))
+    if args[0] == "watch":
+        sys.exit(watch())
     print(__doc__.strip().split("\n\n")[1])
     sys.exit(2)

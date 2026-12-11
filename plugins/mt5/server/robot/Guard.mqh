@@ -109,6 +109,32 @@ int ClaudePositionsCount(string symbol = "")
    return ClaudeOwnPositions(t, symbol);
   }
 
+// A finishing robot whose trades are all closed says so with a file in MT5's common folder: the
+// plugin's runner then marks the strategy paused (or retired) and takes it out of MT5. Checked at
+// most once a minute, from ClaudeNewBar and ClaudeCanOpen.
+void ClaudeReportFinished_()
+  {
+   static datetime checked = 0;
+   if(MQLInfoInteger(MQL_TESTER) || TimeLocal() - checked < 60)
+      return;
+   checked = TimeLocal();
+   if(!ClaudeFinishing())
+      return;
+   ulong p[], o[];
+   if(ClaudeOwnPositions(p) > 0 || ClaudeOwnOrders(o) > 0)
+      return;
+   string name = "ClaudeMT5\\" + CLAUDE_STRATEGY + ".finished";
+   if(FileIsExist(name, FILE_COMMON))
+      return;
+   int h = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_COMMON);
+   if(h != INVALID_HANDLE)
+     {
+      FileWriteString(h, "finished\n");
+      FileClose(h);
+      Print("ClaudeMT5 FINISHED: no open trades left; the plugin takes this robot out of MT5.");
+     }
+  }
+
 // Orders opened in the last 24 hours: this robot's (own = true) or all of the plugin's.
 int ClaudeOrdersLastDay_(bool own)
   {
@@ -160,6 +186,7 @@ double ClaudeDayResult_(double &start_balance)
 bool ClaudeCanOpen()
   {
    ClaudeLastRefusal = "";
+   ClaudeReportFinished_();
    if(ClaudeStopped())
       return ClaudeRefuse_("STOPPED", "the emergency stop is on (mt5 resume)");
    if(ClaudeFinishing())
@@ -307,6 +334,7 @@ bool ClaudeCancel(ulong ticket)
 // True once per new candle of symbol/timeframe: the moment to decide on the candle that just closed (shift 1).
 bool ClaudeNewBar(string symbol, ENUM_TIMEFRAMES timeframe)
   {
+   ClaudeReportFinished_();
    static string keys[];
    static datetime seen[];
    string key = symbol + "|" + IntegerToString(timeframe);

@@ -252,6 +252,17 @@ def settle(base, open_by_magic):
     return done
 
 
+def finish(base, sid):
+    """A finishing strategy whose trades are all closed (a robot said so) takes its next status.
+    Returns the new status, or None when it was not finishing."""
+    meta = get(base, sid)
+    if meta["status"] != "finishing":
+        return None
+    meta["status"] = meta.pop("then", "paused")
+    _save_meta(base, meta)
+    return meta["status"]
+
+
 def by_magic(base):
     return {m["magic"]: m for m in load_all(base)}
 
