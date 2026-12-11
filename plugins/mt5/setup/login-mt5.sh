@@ -15,10 +15,16 @@ set -euo pipefail
 HERE="$(dirname "${BASH_SOURCE[0]}")"
 export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all
 terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe 2>/dev/null | head -n 1)"
-[ -n "$terminal" ] || { echo "MT5 is not installed in $WINEPREFIX. Run setup/install-ubuntu.sh first."; exit 1; }
+[ -n "$terminal" ] || { echo "MT5 is not installed yet. Run \"mt5 install\" first, then \"mt5 login\" again."; exit 1; }
 python_exe='C:\Python312\python.exe'
 
-read -rp "MT5 login (account number): " login
+cat <<INTRO
+mt5 login: logs MT5 in to your trade account. You need, from your broker's page for the account:
+the account number, the server name and the password. The password is not shown while you type,
+and it goes only to MT5 (never to Claude). This restarts MT5 and takes up to 2 minutes.
+
+INTRO
+read -rp "Account number (login): " login
 [[ "$login" =~ ^[0-9]{3,20}$ ]] || { echo "The login is the account number, digits only."; exit 1; }
 echo "Server: copy it EXACTLY from your broker's page for this account, number included."
 echo "  Demo servers usually say Demo or Trial (e.g. Exness-MT5Trial9); Real or Live means real money."
@@ -57,9 +63,9 @@ if m.initialize(timeout=20000):
 }
 
 for attempt in 1 2; do
-  echo "Starting MT5 with the login (attempt $attempt)..."
+  echo "Starting MT5 and logging in (attempt $attempt of 2, up to 2 minutes)..."
   stop_mt5
-  bash "$HERE/start-mt5.sh" "/config:C:\\mt5-login.ini"
+  bash "$HERE/start-mt5.sh" "/config:C:\\mt5-login.ini" >/dev/null
   for _ in $(seq 1 12); do
     sleep 10
     got="$(logged_in_as || true)"
@@ -69,10 +75,16 @@ for attempt in 1 2; do
       echo "Logged in: account $login on $got_server."
       if [ "$algo" = 1 ]; then echo "Algo Trading: on."; else echo "Algo Trading is OFF: run mt5 login again, or turn it on in MT5 (mt5 screen)."; fi
       echo "The start-up file with your password has been deleted. MT5 keeps the login and logs in again by itself."
+      cat <<NEXT
+
+Next, in Claude Code (restart it first if it says SETUP_NEEDED):
+  /mt5:status       your account, demo or LIVE, and balance
+Then, to let Claude trade: /plugin -> mt5 -> configure -> allow_trading (each trade still asks you).
+NEXT
       exit 0
     fi
   done
-  echo "Not logged in yet."
+  echo "Not logged in yet (MT5 may have restarted itself for an update)."
 done
 
 cleanup

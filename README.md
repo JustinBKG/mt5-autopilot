@@ -50,14 +50,16 @@ your broker (a **demo** account to start).
 | `list_orders` | Pending orders |
 | `get_quote` | Bid/ask, spread, lot sizes, whether the symbol trades |
 | `get_candles` | OHLC candles (M1 … MN1, up to 1000) |
-| `get_history` | Closed deals of the last N days, with the net result |
+| `get_indicators` | Exact SMA, EMA, RSI, ATR, MACD, Bollinger bands, highest high, lowest low on closed candles, as MT5's charts show them |
+| `get_history` | Closed deals of the last N days, with the net result, per strategy too |
 | `list_symbols` | The broker's symbol names (e.g. `XAUUSD.m`) |
 | `trading_settings` | The limits you set |
+| `list_strategies` / `save_strategy` / `set_strategy_status` | Your strategy library: read it; write or change a strategy; activate, pause or retire one |
 | `preview_order` | Checks an order **without sending it**: margin, loss at stop loss, free margin after, blockers |
 | `place_market_order` / `place_pending_order` | Open a trade (needs a `request_id`: a retry with the same id is never sent twice) |
 | `close_position` / `modify_position` / `cancel_order` | Close (fully or partly), change stops, cancel a pending order |
 
-Commands: `/mt5:setup`, `/mt5:status`, `/mt5:positions`, `/mt5:strategy` (write your strategy with Claude), `/mt5:autotrade` (one check by your strategy), `/mt5:report [days]`. Skill: `trading-mt5-safely`.
+Commands: `/mt5:setup`, `/mt5:status`, `/mt5:positions`, `/mt5:strategy` (write or improve a strategy with Claude), `/mt5:strategies` (your strategy library: activate, pause, switch, compare), `/mt5:autotrade` (one check of your active strategies), `/mt5:report [days]`. Skill: `trading-mt5-safely`.
 
 ## Trading settings
 
@@ -74,54 +76,82 @@ they do not allow, whatever the prompt says.
 | `require_stop_loss` | **on** | Every new order needs a stop loss; a stop loss cannot be removed |
 | `max_daily_loss_percent` | `5` | New orders refused once today's loss (closed + open trades, broker day) reaches this % of the day's starting balance |
 | `max_open_positions` | `5` | No new order while this many positions are open |
-| `autonomous_mode` | **off** | On: runs started by the runner trade by your strategy **without asking** (see below) |
-| `strategy` | empty | The rules for unattended trading: the text, or the absolute path of a text file |
-| `check_interval_minutes` | `15` | How often the runner starts a check |
+| `unattended_trading` | **off** | The master switch: on, your **active** strategies trade **without asking** (see below) |
 
 Layers between a prompt and an order:
 1. **The server's checks** (settings above, account demo/live, investor login, Algo Trading button,
    symbol trading hours, volume steps, stops on the right side and far enough), then MT5's own
    `order_check` before `order_send`.
 2. **The confirmation hook**: Claude Code shows a one-line summary of each trade and asks you
-   (except in an unattended run: `autonomous_mode` on **and** started by the runner).
+   (except in an unattended run: `unattended_trading` on **and** started by the runner).
 3. **The skill**: Claude previews each order and waits for your explicit yes (in an unattended run,
-   it follows only your strategy).
+   it follows only your active strategies).
 
-Orders the plugin opens carry magic number `26120401`; its closes, stop changes and cancels `26120402`.
+Orders you place through a chat carry magic number `26120401`; each strategy's orders carry its own number
+(`26121001`, `26121002`…), so every trade is labelled with who placed it. Closes, stop changes and
+cancels through a chat carry `26120402`.
 
 ## Unattended trading
 
-Claude can trade by **your written strategy** while you are away. Nothing changes until you turn it on.
+Claude can trade by **your written strategies** while you are away. Nothing changes until you turn it on.
 
-1. **Write the strategy with Claude**: `/mt5:strategy`. Claude asks you, a question or two at a time,
-   for the symbols, timeframe, entry rules, stop loss, exits and size, takes a rough look at recent
-   prices, and saves `~/.mt5-autotrade/strategy.md`.
-2. **Settings**, under `/plugin` → **mt5** → **configure**: `strategy` = `~/.mt5-autotrade/strategy.md`,
-   `allow_trading` and `autonomous_mode` on, then `check_interval_minutes`, `max_daily_loss_percent`,
-   `max_open_positions` and the other limits. Turn on `allow_live` only if it may trade real money.
-3. **Try one check while watching**: `mt5 autotrade once`, then `mt5 status` shows what Claude saw
+1. **Write a strategy with Claude**: `/mt5:strategy`. Claude asks you, a question or two at a time,
+   for the symbols, timeframe, entry rules, stop loss, exits, size and the strategy's own limits,
+   takes a rough look at recent prices, and saves it in your library as a **draft**.
+2. **Activate it**: `mt5 strategy activate <id>`, or ask in `/mt5:strategies`.
+3. **Settings**, under `/plugin` → **mt5** → **configure**: `allow_trading` and `unattended_trading` on,
+   then `max_daily_loss_percent`, `max_open_positions` and the other limits. Turn on `allow_live` only
+   if it may trade real money.
+4. **Try one check while watching**: `mt5 autotrade once`, then `mt5 status` shows what Claude saw
    and decided.
-4. **Keep it running**: `mt5 autotrade install`. It keeps running after you close SSH or log out,
+5. **Keep it running**: `mt5 autotrade install`. It keeps running after you close SSH or log out,
    starts again after a reboot, starts MT5 again if needed, and follows plugin updates.
-5. **Come back and ask**: **`/mt5:report 3`** gives the last 3 days: the net result from the broker,
-   trades won and lost, open positions, checks run and anything that needs attention.
+6. **Come back and ask**: **`/mt5:report 3`** gives the last 3 days: the net result from the broker,
+   per strategy, trades won and lost, open positions, checks run and anything that needs attention.
 
 **Emergency stop:** `mt5 stop`. The server refuses every new order and the runner makes no more checks,
 until `mt5 resume`. The Algo Trading button in MT5 also stops all trading at once.
 `mt5 autotrade uninstall` removes the background service.
 
-How it works: every `check_interval_minutes`, the runner starts `claude -p` with the steps of
-`/mt5:autotrade` and `MT5_AUTONOMOUS_RUN=1`. In that run Claude has **only the mt5 tools**: no shell,
-no files, no web. The confirmation hook lets trades through only when `autonomous_mode` is on **and**
-the run came from the runner; `trading_settings` reports this as `autonomous_run`. Every server limit
-still applies to every order. Logs: `~/.mt5-autotrade/logs/`, one file a day.
+### Several strategies
+
+Your strategies live in `~/.mt5-autotrade/strategies/`, one folder each (`mt5 strategy list`).
+
+| | |
+|---|---|
+| **Status** | `draft` (written, not trading) → `active` → `paused` or `retired`. Only active strategies open trades |
+| **One per symbol** | Several strategies can be active at once, on different symbols. Two on the same symbol is refused |
+| **Executor** | `claude` (checked after each of its candle closes). `robot` (an Expert Advisor in MT5) comes in a later version |
+| **Its own limits** | `max_positions`, `max_trades_per_day`, `risk_percent` per trade, inside the account-wide settings above |
+| **Versions** | Changing the rules makes a new version and keeps the old ones |
+| **Its own trades** | Each strategy manages only its own trades, never yours or another strategy's. Results per strategy in `/mt5:report` |
+
+**Switching or pausing** a strategy lets it **finish** by default: it opens nothing new and keeps
+managing its open trades by its rules until they close (status `finishing`). A strategy you activate
+on the same symbol meanwhile opens trades there once those are closed. If you prefer, Claude closes
+them at once (`/mt5:strategies`, each close confirmed).
+
+How it works: one minute after each candle close of an active strategy's timeframe (H1: at 17:01,
+18:01…; for H4 and D1 by your broker's clock, read from MT5), the runner starts `claude -p` with the
+steps of `/mt5:autotrade` for every strategy due then: one check covers them all, and an H4 strategy
+is only looked at every 4 hours. Strategies activated or changed while it runs count from their next
+candle close. It sets `MT5_AUTONOMOUS_RUN=1`. That Claude talks to Anthropic's servers with
+the Claude Code login of the machine, and to MT5 through the plugin on the machine; no terminal or
+chat needs to be open. It sends the check's instructions, your strategies and what the MT5 tools
+return (balance, positions, prices), never your broker password. Between checks nothing watches
+the market: only the stop loss and take profit, held at your broker, act. Use pending orders in
+the strategy for exact entry prices. In that run Claude has **only the mt5 tools**: no shell,
+no files, no web, and it cannot change your strategies. The confirmation hook lets trades through
+only when `unattended_trading` is on **and** the run came from the runner; `trading_settings` reports
+this as `autonomous_run`. Every server limit still applies to every order. Logs:
+`~/.mt5-autotrade/logs/`, one file a day.
 
 Know before turning it on:
 - The machine and its internet connection must stay up. The runner starts MT5 if it is not running;
   MT5 logs in by itself with the password `mt5 login` saved.
 - Claude Code must stay logged in on that machine: if its login expires, checks fail and
   `/mt5:report` says so.
-- **Each check uses your Claude usage**, market open or not (24 checks a day at 60 minutes, 96 at 15).
+- **Each check uses your Claude usage**, market open or not (24 checks a day with H1 strategies, 96 with M15).
 - Claude decides from your strategy text and the prices it reads; it can misjudge. Test on a demo
   account first, for days, and keep `max_daily_loss_percent` and `max_volume` low.
 
@@ -135,6 +165,8 @@ Know before turning it on:
 | `mt5 login` | Log MT5 in to your account, no clicking, works without a screen |
 | `mt5 start` | Open MT5 |
 | `mt5 screen` | Look at MT5's screen on a VPS, over VNC through an SSH tunnel |
+| `mt5 strategy list` / `show <id>` | Your strategies / one with its rules |
+| `mt5 strategy activate` / `pause` / `retire <id>` | Change a strategy's status (an active one finishes its trades first) |
 | `mt5 autotrade once` / `install` / `uninstall` | One check now / keep checking / stop the service |
 | `mt5 stop` / `mt5 resume` | Emergency stop / undo it |
 | `mt5 status` / `mt5 summary [days]` | Settings, service, MT5 and the log / what the runner did |
@@ -185,10 +217,13 @@ claude --plugin-dir ./plugins/mt5          # try without installing
 
 ## Roadmap
 
-- **0.3** (this version): unattended trading by a written strategy, daily loss and open-position
-  limits, emergency stop, `/mt5:report`, `/mt5:strategy`, the `mt5` command, PC and VPS (Xvfb),
-  login without clicking.
-- **0.4**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
+- **0.3**: unattended trading by a written strategy, daily loss and open-position limits, emergency
+  stop, `/mt5:report`, `/mt5:strategy`, the `mt5` command, PC and VPS (Xvfb), login without clicking.
+- **0.4** (this version): exact indicators; a strategy library: several strategies at once (one per
+  symbol), versions, their own limits, switching that lets open trades finish, results per strategy.
+- **0.5**: robot strategies: Claude writes an Expert Advisor from your strategy, backtests it in
+  MT5's Strategy Tester, and it trades inside MT5 with no Claude usage.
+- **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.
 

@@ -11,10 +11,20 @@ set -euo pipefail
 export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}"
 export WINEDEBUG=-all
 
-fail() { echo "mt5 plugin: $*" >&2; exit 1; }
+server="$(realpath "$(dirname "${BASH_SOURCE[0]}")/../server/mt5_server.py")"
 
-command -v wine >/dev/null || fail "Wine is not installed. Run /mt5:setup for the steps."
-[ -d "$WINEPREFIX/drive_c" ] || fail "No Wine prefix at $WINEPREFIX. Run plugins/mt5/setup/install-ubuntu.sh first."
+# Something is not installed yet: start the same server with the system's Python instead, in
+# "setup needed" mode, so Claude still has the tools and can tell the user the exact next step
+# (rather than the plugin's tools missing with no explanation).
+fail() {
+  echo "mt5 plugin: $*" >&2
+  command -v python3 >/dev/null || exit 1
+  export MT5_SETUP_PROBLEM="$*"
+  exec python3 -u "$server"
+}
+
+command -v wine >/dev/null || fail "Wine is not installed."
+[ -d "$WINEPREFIX/drive_c" ] || fail "MT5 is not installed (no Wine prefix at $WINEPREFIX)."
 
 if [ -n "${MT5_PYTHON:-}" ]; then
   python="$MT5_PYTHON"
@@ -22,7 +32,7 @@ elif [ -f "$WINEPREFIX/drive_c/Python312/python.exe" ]; then
   python='C:\Python312\python.exe'
 else
   found="$(find "$WINEPREFIX/drive_c" -maxdepth 7 -ipath '*python3*/python.exe' 2>/dev/null | sort | tail -n 1)"
-  [ -n "$found" ] || fail "No Windows Python in $WINEPREFIX. Run plugins/mt5/setup/install-ubuntu.sh first."
+  [ -n "$found" ] || fail "Windows Python is not installed in $WINEPREFIX."
   python="C:${found#"$WINEPREFIX/drive_c"}"
   python="${python//\//\\}"
 fi
@@ -44,7 +54,6 @@ stop_file="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}/STOP"
 export MT5_LINUX_HOME="$HOME"
 export MT5_STOP_FILE="Z:${stop_file//\//\\}"
 
-server="$(realpath "$(dirname "${BASH_SOURCE[0]}")/../server/mt5_server.py")"
 # Wine's Python cannot start when a standard stream is a regular file (WinError 6, "Invalid handle"),
 # so stderr always goes through a pipe. Claude Code already gives stdin and stdout as pipes.
 exec wine "$python" -u "Z:${server//\//\\}" 2> >(cat >&2)

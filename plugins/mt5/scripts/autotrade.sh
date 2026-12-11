@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Unattended trading runner for the mt5 plugin.
 #
-# Every check_interval_minutes it starts Claude Code without a chat (claude -p) to run one
-# /mt5:autotrade check: read the market and apply the strategy from the plugin's settings.
-# It trades only when the plugin's allow_trading AND autonomous_mode settings are on, and the
+# One minute after each candle close of an ACTIVE Claude strategy (its timeframe), it starts Claude
+# Code without a chat (claude -p) to run one /mt5:autotrade check for every strategy due then: one
+# check covers them all. Strategies live in ~/.mt5-autotrade/strategies (mt5 strategy list).
+# It trades only when the plugin's allow_trading AND unattended_trading are on, and the
 # server's limits (max lots, orders a day, max daily loss, open positions, live accounts, stop
 # loss) apply to every order. In those runs Claude has the mt5 tools and nothing else: no
 # shell, no files, no web.
 #
 #   autotrade.sh run        the loop, in this terminal (Ctrl+C ends it)
-#   autotrade.sh once       one check now, then exit
+#   autotrade.sh once       one check now of every active Claude strategy, then exit
 #   autotrade.sh install    run the loop as a service: keeps running after you log out or close
 #                           SSH, and starts again after a reboot
 #   autotrade.sh uninstall  remove that service
@@ -56,54 +57,181 @@ EOF
 
 on() { case "${1,,}" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac; }
 
-interval_minutes() {
-  local m; m="$(setting check_interval_minutes 15)"
-  [[ "$m" =~ ^[0-9]+$ ]] && (( m >= 1 && m <= 1440 )) || m=15
-  echo "$m"
+STRATEGIES=(python3 -I "$PLUGIN_ROOT/scripts/strategies.py")
+
+mode_line() {
+  if ! on "$(setting unattended_trading false)"; then
+    echo "OFF: nothing trades on its own (trades you confirm in a chat still work)"
+  elif "${STRATEGIES[@]}" active; then
+    echo "ON: active Claude strategies are checked one minute after each of their candle closes"
+  else
+    echo "ON, but no Claude strategy is active (mt5 strategy list)"
+  fi
+}
+
+# Checks run just after each candle close of a strategy's timeframe: with H1, at 17:01, 18:01... so
+# the candle the strategy reads is final, and no check lands mid-candle. Candles close on the
+# broker's clock: whole hours from UTC, which only matters over H1 (H4, D1), where broker_offset
+# reads it from MT5's latest price time.
+AFTER_CLOSE=60   # seconds after the close
+
+# The broker's clock minus UTC, in seconds (0 if MT5 cannot tell now). Kept for a day.
+broker_offset() {
+  local cache="$DIR/broker-offset" off
+  if [ -f "$cache" ] && [ -n "$(find "$cache" -mmin -1440 2>/dev/null)" ]; then cat "$cache"; return; fi
+  off="$(WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all timeout 60 wine 'C:\Python312\python.exe' -c "
+import MetaTrader5 as m, time
+best = None
+if m.initialize(timeout=15000):
+    for s in m.symbols_get() or ():
+        if s.visible:
+            t = m.symbol_info_tick(s.name)
+            if t and t.time and (best is None or t.time > best):
+                best = t.time
+if best:
+    diff = best - time.time()
+    hours = round(diff / 3600)
+    if abs(diff - hours * 3600) < 300 and -12 <= hours <= 14:  # a fresh price: the offset is whole hours
+        print(hours * 3600)
+" </dev/null 2>/dev/null | tr -d '\r' | tail -n 1)"
+  if [[ "$off" =~ ^-?[0-9]+$ ]]; then echo "$off" >"$cache"; echo "$off"
+  elif [ -f "$cache" ]; then cat "$cache"
+  else echo 0; fi
+}
+
+# The next check: "<seconds since 1970> <id,id...>" (the strategies due then), or nothing.
+next_check() {
+  local off=0
+  "${STRATEGIES[@]}" needs-offset && off="$(broker_offset)"
+  "${STRATEGIES[@]}" next "$off"
+}
+
+# Sleep until a time, a minute at a time, so a PC waking from sleep is not thrown off.
+sleep_until() {
+  local now
+  while now="$(date +%s)"; (( now < $1 )); do sleep $(( $1 - now < 60 ? $1 - now : 60 )); done
 }
 
 mt5_running() { pgrep -f 'MetaTrader 5.terminal64\.exe' >/dev/null; }
 
-# One check. Returns at once (with a log line) when anything says not to trade.
+# The first reason a check would not run now, with its fix; nothing when everything is ready.
+not_ready() {
+  if [ -e "$STOP" ]; then echo "the emergency stop is on. Fix: mt5 resume"; return; fi
+  on "$(setting allow_trading false)" || { echo "allow_trading is off. Fix: in Claude Code, /plugin -> mt5 -> configure -> allow_trading on"; return; }
+  on "$(setting unattended_trading false)" || { echo "unattended_trading is off. Fix: in Claude Code, /plugin -> mt5 -> configure -> unattended_trading on"; return; }
+  "${STRATEGIES[@]}" active || { echo "no Claude strategy is active. Fix: /mt5:strategy in Claude Code writes one, then mt5 strategy activate <id> (mt5 strategy list shows them)"; return; }
+  command -v claude >/dev/null || { echo "the claude command is not found. Fix: install Claude Code (https://claude.com/claude-code) and log in once by running claude"; return; }
+}
+
+# One check of the strategies due (a comma list; empty: every active or finishing Claude strategy).
+# With "show", Claude's report is printed here too (mt5 autotrade once), not only logged.
 check() {
-  if [ -e "$STOP" ]; then log "STOP file present ($STOP): no check. 'mt5 resume' removes it."; return; fi
-  if ! on "$(setting allow_trading false)"; then log "allow_trading is off in the mt5 plugin's settings: no check."; return; fi
-  if ! on "$(setting autonomous_mode false)"; then log "autonomous_mode is off in the mt5 plugin's settings: no check."; return; fi
-  if ! command -v claude >/dev/null; then log "claude is not on PATH: no check."; return; fi
+  local show="${1:-}" due="${2:-}" why rc today
+  today="$DIR/logs/$(date +%F).log"
+  why="$(not_ready)"
+  if [ -n "$why" ]; then log "no check: $why"; return 1; fi
   if ! mt5_running; then
-    log "MT5 is not running: starting it."
-    bash "$PLUGIN_ROOT/setup/start-mt5.sh" >>"$DIR/logs/$(date +%F).log" 2>&1
+    log "MT5 is not running: starting it (about 90 seconds)."
+    bash "$PLUGIN_ROOT/setup/start-mt5.sh" >>"$today" 2>&1
     case $? in
       0) ;;
-      2) log "MT5 waits for your desktop login (this PC has a desktop): no check."; return ;;
-      *) log "MT5 could not be started: no check."; return ;;
+      2) log "no check: this PC has a desktop and nobody is logged in to it yet; MT5 opens there after you log in."; return 1 ;;
+      *) log "no check: MT5 could not be started. Fix: run mt5 start and read its message."; return 1 ;;
     esac
     sleep 90
   fi
   local prompt
   prompt="$(awk 'n>=2; /^---$/ {n++}' "$PLUGIN_ROOT/commands/autotrade.md")"
-  log "check started"
+  prompt+=$'\n\n'"Strategies due at this check: ${due:-all active and finishing Claude strategies}"
   (
-    flock -n 9 || { log "the previous check is still running: skipped."; exit 0; }
-    cd "$DIR" && MT5_AUTONOMOUS_RUN=1 timeout 20m claude -p "$prompt" \
-      --tools "" --allowedTools "mcp__plugin_mt5_mt5" --no-session-persistence \
-      >>"$DIR/logs/$(date +%F).log" 2>&1
-    log "check finished (exit $?)"
+    flock -n 9 || { log "skipped: the previous check is still running."; exit 3; }
+    log "check started (${due:-all strategies})"
+    cd "$DIR" || exit 1
+    if [ -n "$show" ]; then
+      echo "Claude is checking the market by your strategy (1 to 3 minutes)..."
+      MT5_AUTONOMOUS_RUN=1 timeout 20m claude -p "$prompt" --tools "" --allowedTools "mcp__plugin_mt5_mt5" \
+        --no-session-persistence 2>&1 | tee -a "$today"
+      rc=${PIPESTATUS[0]}
+    else
+      MT5_AUTONOMOUS_RUN=1 timeout 20m claude -p "$prompt" --tools "" --allowedTools "mcp__plugin_mt5_mt5" \
+        --no-session-persistence >>"$today" 2>&1
+      rc=$?
+    fi
+    log "check finished (exit $rc)"
+    exit "$rc"
   ) 9>"$DIR/run.lock"
+}
+
+after_once() {
+  case "$1" in
+    0) cat <<'DONE'
+
+Done: above is Claude's report of this check (it is also in the log: mt5 status).
+Happy with what it saw and decided? Run "mt5 autotrade once" a few more times, then
+"mt5 autotrade install" to keep it running. To change the rules: /mt5:strategy in Claude Code.
+Your strategies: mt5 strategy list
+DONE
+      ;;
+    1) echo "Nothing was checked: the line above says why and how to fix it." ;;
+    3) ;;
+    124) echo "The check took more than 20 minutes and was stopped. Run it again; if it repeats, ask Claude Code to read the log (mt5 status)." ;;
+    *) cat <<FAILED
+
+The check failed (exit $1). The lines above say why. Most often:
+  - Claude Code is not logged in on this machine: run "claude" once and log in.
+  - Your Claude usage limit is reached: it works again when the limit resets.
+  - MT5 is not ready: in Claude Code, /mt5:status says what is missing.
+FAILED
+      ;;
+  esac
 }
 
 case "${1:-}" in
   run)
-    log "runner started (every $(interval_minutes) min; settings from $SETTINGS)"
+    log "runner started: a check $AFTER_CLOSE s after each candle close of the active Claude strategies"
+    # Every minute it reads the library again, so strategies activated, paused or changed meanwhile
+    # count from their next candle close, without restarting anything.
+    target="" due="" idle=""
     while true; do
-      check
-      sleep "$(( $(interval_minutes) * 60 ))"
+      now="$(date +%s)"
+      if [ -n "$target" ] && (( now >= target )); then
+        check "" "$due" || true
+        target=""
+        continue
+      fi
+      read -r at ids < <(next_check) || true
+      if [ -z "${at:-}" ]; then
+        [ -z "$idle" ] && { log "waiting: no Claude strategy is active (mt5 strategy list)"; echo none >"$DIR/next-check"; }
+        idle=1 target=""
+        sleep 60
+        continue
+      fi
+      idle=""
+      if [ "$at" != "$target" ] || [ "$ids" != "$due" ]; then
+        date -d "@$at" "+%Y-%m-%d %H:%M:%S ($ids)" >"$DIR/next-check"
+        log "next check at $(date -d "@$at" '+%H:%M'): $ids"
+      fi
+      target="$at" due="$ids"
+      sleep $(( target - now < 60 ? (target - now > 0 ? target - now : 1) : 60 ))
     done
     ;;
-  once) check ;;
-  stop) touch "$STOP"; log "STOP file created: no new orders and no checks until 'mt5 resume'." ;;
-  resume) rm -f "$STOP"; log "STOP file removed." ;;
+  once) check show; after_once $? ;;
+  stop)
+    touch "$STOP"
+    log "EMERGENCY STOP on: no new orders and no checks until 'mt5 resume'."
+    cat <<'STOPPED'
+Open positions are NOT closed: they keep their stop loss and take profit at the broker.
+To close them: ask Claude in Claude Code ("close all my positions"), or close them in MT5.
+To undo the stop: mt5 resume
+STOPPED
+    ;;
+  resume)
+    rm -f "$STOP"
+    log "Emergency stop removed."
+    echo "Checks start again at the next interval (or now: mt5 autotrade once)."
+    ;;
   install)
+    why="$(not_ready)"
     # The service runs the "mt5" launcher, which follows the plugin when Claude Code updates it.
     bash "$PLUGIN_ROOT/scripts/mt5" link >/dev/null
     mkdir -p "$(dirname "$UNIT")"
@@ -114,36 +242,64 @@ After=graphical-session.target network-online.target
 
 [Service]
 ExecStart=$HOME/.local/bin/mt5 autotrade run
-Environment=PATH=$(dirname "$(command -v claude)"):/usr/local/bin:/usr/bin:/bin
+Environment=PATH=$(dirname "$(command -v claude 2>/dev/null || echo /usr/bin/claude)"):/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=60
 
 [Install]
 WantedBy=default.target
 EOF
-    systemctl --user daemon-reload && systemctl --user enable --now "$SERVICE" && echo "Installed and started: $SERVICE (log: $DIR/logs)."
+    systemctl --user daemon-reload && systemctl --user enable --now "$SERVICE" \
+      && echo "Installed and started: a check one minute after each candle close of your active Claude strategies."
+    read -r at ids < <(next_check) || true
+    [ -n "${at:-}" ] && echo "First check at $(date -d "@$at" '+%H:%M'), for: $ids"
     # Without "linger", user services stop when you log out or close SSH, and wait for a login after a reboot.
     if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; then
+      echo "Allowing it to run while you are logged out (this may ask your Linux password)..."
       loginctl enable-linger "$USER" 2>/dev/null || sudo loginctl enable-linger "$USER" || true
     fi
     if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" = yes ]; then
       echo "It keeps running after you log out or close SSH, and starts again after a reboot."
     else
-      echo "WARNING: it stops when you log out. Run once: sudo loginctl enable-linger $USER"
+      echo "WARNING: it stops when you log out. To fix it, run once: sudo loginctl enable-linger $USER"
     fi
+    [ -n "$why" ] && echo "NOTE: no check will run yet, because $why"
+    cat <<'NEXT'
+
+Next:
+  mt5 status       is it running, and what did the last check do
+  /mt5:report 3    in Claude Code, in a few days: results from your broker
+  mt5 stop         emergency stop (mt5 resume to undo)
+NEXT
     ;;
   uninstall)
-    systemctl --user disable --now "$SERVICE" 2>/dev/null; rm -f "$UNIT"; systemctl --user daemon-reload; echo "Removed $SERVICE."
+    systemctl --user disable --now "$SERVICE" 2>/dev/null; rm -f "$UNIT"; systemctl --user daemon-reload
+    echo "Removed: no more checks. Open positions are not touched. To start again: mt5 autotrade install"
     ;;
   status)
-    for s in allow_trading allow_live autonomous_mode check_interval_minutes max_daily_loss_percent max_open_positions max_volume max_orders_per_day; do
+    printf '%-24s %s\n' "UNATTENDED TRADING" "$(mode_line)"
+    for s in allow_trading allow_live max_daily_loss_percent max_open_positions max_volume max_orders_per_day; do
       printf '%-24s %s\n' "$s" "$(setting "$s" '(default)')"
     done
-    printf '%-24s %s\n' strategy "$( [ -n "$(setting strategy '')" ] && echo set || echo 'NOT SET')"
-    printf '%-24s %s\n' "STOP file" "$( [ -e "$STOP" ] && echo PRESENT || echo none)"
+    echo "--- strategies:"
+    "${STRATEGIES[@]}" list | grep -v '^One active\|^$' 
+    printf '%-24s %s\n' "emergency stop" "$( [ -e "$STOP" ] && echo 'ON (mt5 resume)' || echo off)"
     printf '%-24s %s\n' service "$(systemctl --user is-active "$SERVICE" 2>/dev/null || true)"
     printf '%-24s %s\n' MT5 "$(mt5_running && echo running || echo 'not running')"
-    echo "--- $DIR/logs/$(date +%F).log"; tail -n 20 "$DIR/logs/$(date +%F).log" 2>/dev/null
+    systemctl --user is-active --quiet "$SERVICE" 2>/dev/null && printf '%-24s %s\n' "next check" "$(cat "$DIR/next-check" 2>/dev/null || echo unknown)"
+    echo "--- today's log ($DIR/logs/$(date +%F).log), last lines:"
+    tail -n 20 "$DIR/logs/$(date +%F).log" 2>/dev/null || echo "(empty)"
+    why="$(not_ready)"
+    echo "---"
+    if [ -n "$why" ]; then
+      echo "Next step: $why"
+    elif ! systemctl --user is-active --quiet "$SERVICE" 2>/dev/null; then
+      echo "Next step: everything is ready. Try one check: mt5 autotrade once. Then keep it running: mt5 autotrade install"
+    elif ! mt5_running; then
+      echo "Next step: MT5 is not running; the next check starts it (or now: mt5 start)."
+    else
+      echo "All set: your active strategies are checked one minute after each of their candle closes. Results: /mt5:report in Claude Code."
+    fi
     ;;
   summary)
     days="${2:-1}"; [[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 && days <= 90 )) || days=1
@@ -151,18 +307,18 @@ EOF
     for i in $(seq $((days - 1)) -1 0); do f="$DIR/logs/$(date -d "-$i day" +%F).log"; [ -f "$f" ] && files+=("$f"); done
     echo "period: last $days day(s), logs: ${#files[@]} file(s) in $DIR/logs"
     if [ ${#files[@]} -gt 0 ]; then
-      echo "checks started:   $(cat "${files[@]}" | grep -c ' check started$')"
+      echo "checks started:   $(cat "${files[@]}" | grep -c ' check started')"
       echo "checks ok:        $(cat "${files[@]}" | grep -c 'check finished (exit 0)')"
       echo "checks failed:    $(cat "${files[@]}" | grep 'check finished (exit' | grep -vc '(exit 0)')"
-      echo "last check:       $(cat "${files[@]}" | grep ' check started$' | tail -n 1 | cut -c1-19)"
+      echo "last check:       $(cat "${files[@]}" | grep ' check started' | tail -n 1 | cut -c1-19)"
       echo "skipped, by reason:"
-      cat "${files[@]}" | grep -E 'no check\.|skipped' | cut -c21- | sort | uniq -c | sed 's/^/  /'
+      cat "${files[@]}" | grep -E 'no check|skipped' | cut -c21- | sort | uniq -c | sed 's/^/  /'
       echo "limits and errors met (count):"
-      cat "${files[@]}" | grep -oE '\b(DAILY_LOSS_LIMIT|POSITION_LIMIT|DAILY_LIMIT|VOLUME_LIMIT|STOPPED|MARKET_CLOSED|NO_MONEY|OUTCOME_UNKNOWN|ORDER_REJECTED|MT5_NOT_CONNECTED|NOT_LOGGED_IN|AUTOTRADING_DISABLED|STRATEGY_UNREADABLE)\b' | sort | uniq -c | sed 's/^/  /'
+      cat "${files[@]}" | grep -oE '\b(DAILY_LOSS_LIMIT|POSITION_LIMIT|DAILY_LIMIT|VOLUME_LIMIT|STOPPED|MARKET_CLOSED|NO_MONEY|OUTCOME_UNKNOWN|ORDER_REJECTED|MT5_NOT_CONNECTED|NOT_LOGGED_IN|AUTOTRADING_DISABLED|SYMBOL_BUSY|STRATEGY_[A-Z_]+|NOT_YOURS)\b' | sort | uniq -c | sed 's/^/  /'
       echo "claude errors (login, usage limit...):"
       cat "${files[@]}" | grep -iE 'not logged in|please run /login|usage limit|rate limit|authentication|invalid api key' | tail -n 3 | sed 's/^/  /'
     fi
-    echo "STOP file:        $( [ -e "$STOP" ] && echo PRESENT || echo none)"
+    echo "emergency stop:   $( [ -e "$STOP" ] && echo 'ON (mt5 resume)' || echo off)"
     echo "service:          $(systemctl --user is-active "$SERVICE" 2>/dev/null || true)"
     echo "MT5:              $(mt5_running && echo running || echo 'not running')"
     ;;

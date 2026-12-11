@@ -17,7 +17,27 @@ MT5_URL="https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup
 PY_URL="https://www.python.org/ftp/python/${PY_VERSION}/python-${PY_VERSION}-amd64.exe"
 
 export WINEPREFIX="$PREFIX" WINEARCH=win64 WINEDEBUG=-all
-step() { printf '\n==> %s\n' "$*"; }
+CURRENT="starting"
+step() { CURRENT="$*"; printf '\n==> %s\n' "$*"; }
+# Any failure: say where, and what to do. Every step skips what is already done, so running
+# mt5 install again continues where it stopped.
+failed() {
+  cat >&2 <<FAILED
+
+mt5 install STOPPED at: $CURRENT
+What to do:
+  1. Run "mt5 install" again: it skips what is already installed (a download may just have failed).
+  2. Still failing? Copy the last lines above into Claude Code and ask what is wrong.
+FAILED
+}
+trap failed ERR
+
+cat <<INTRO
+mt5 install: sets up MetaTrader 5 for the mt5 Claude Code plugin, in $PREFIX.
+It takes 5 to 10 minutes. It may ask your Linux password once (for system packages),
+and MT5 may open a window during the install: you can close it. It never asks for your
+broker password: that comes later, with "mt5 login".
+INTRO
 
 missing=()
 command -v wine >/dev/null || missing+=(wine)
@@ -50,7 +70,7 @@ if [ -z "$terminal" ]; then
   wineserver -w || true
   terminal="$(find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe 2>/dev/null | head -n 1)"
 fi
-[ -n "$terminal" ] || { echo "MT5 did not install. See the README's troubleshooting."; exit 1; }
+[ -n "$terminal" ] || { CURRENT="MetaTrader 5 (the installer finished but MT5 is not there)"; echo "MetaTrader 5 did not install. If it fails again: install WineHQ stable (https://wiki.winehq.org/Ubuntu), then run mt5 install again." >&2; failed; trap - ERR; exit 1; }
 echo "MT5: $terminal"
 
 step "Windows Python $PY_VERSION"
@@ -60,7 +80,7 @@ if [ ! -f "$PREFIX/drive_c/Python312/python.exe" ]; then
     Include_launcher=0 Include_test=0 Include_doc=0 Include_tcltk=0 Shortcuts=0 || true
   wineserver -w || true
 fi
-[ -f "$PREFIX/drive_c/Python312/python.exe" ] || { echo "Python did not install. See the README's troubleshooting."; exit 1; }
+[ -f "$PREFIX/drive_c/Python312/python.exe" ] || { CURRENT="Windows Python (the installer finished but Python is not there)"; echo "Windows Python did not install. If it fails again: install WineHQ stable (https://wiki.winehq.org/Ubuntu), then run mt5 install again." >&2; failed; trap - ERR; exit 1; }
 
 step "MetaTrader5 package"
 # numpy 2.3+ calls ucrtbase.dll functions (crealf) that Wine 9.0 lacks, so MetaTrader5 crashes on import.
@@ -69,10 +89,13 @@ wine 'C:\Python312\python.exe' -m pip install --disable-pip-version-check --no-c
 wine 'C:\Python312\python.exe' -c "import MetaTrader5 as m; print('MetaTrader5', m.__version__)"
 
 bash "$(dirname "${BASH_SOURCE[0]}")/../scripts/mt5" link >/dev/null 2>&1 || true
+trap - ERR
 cat <<NEXT
 
-Done. Next:
-  1. Log MT5 in to your account (asks login, server and password here, turns on Algo Trading):
+Done: MetaTrader 5 is installed.
+Next:
+  1. Log MT5 in to your trade account (a DEMO account to start):
        mt5 login
-  2. In Claude Code: /mt5:status
+     It asks your account number, the server and your password, here in the terminal.
+  2. If Claude Code is open, restart it (/exit, then claude), then type:  /mt5:status
 NEXT

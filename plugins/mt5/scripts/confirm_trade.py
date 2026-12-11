@@ -4,8 +4,8 @@ mode Claude Code is in ("ask" forces the dialog, even in bypass mode), with one 
 saying what it will do. The server enforces the limits; this makes sure a person sees
 each trade before it goes. Anything unexpected still asks.
 
-The one exception is an unattended run: the user turned on the plugin's autonomous_mode
-setting (Claude Code gives it to plugin hooks as CLAUDE_PLUGIN_OPTION_AUTONOMOUS_MODE)
+The one exception is an unattended run: the user turned on the plugin's unattended_trading
+setting (Claude Code gives it to plugin hooks as CLAUDE_PLUGIN_OPTION_UNATTENDED_TRADING)
 AND this Claude Code was started by the plugin's runner, scripts/autotrade.sh, which sets
 MT5_AUTONOMOUS_RUN=1. Then the trade is allowed without a dialog, since nobody is there
 to answer it; the server's limits still apply.
@@ -43,13 +43,9 @@ def summary(tool, a):
     return tool
 
 
-def _on(raw):
-    return str(raw or "").strip().lower() in ("1", "true", "yes", "on")
-
-
 def unattended(env=os.environ):
-    option = env.get("CLAUDE_PLUGIN_OPTION_AUTONOMOUS_MODE", env.get("CLAUDE_PLUGIN_OPTION_autonomous_mode"))
-    return _on(option) and env.get("MT5_AUTONOMOUS_RUN") == "1"
+    option = env.get("CLAUDE_PLUGIN_OPTION_UNATTENDED_TRADING", env.get("CLAUDE_PLUGIN_OPTION_unattended_trading", ""))
+    return str(option).strip().lower() in ("1", "true", "yes", "on") and env.get("MT5_AUTONOMOUS_RUN") == "1"
 
 
 def decide(event):
@@ -60,7 +56,7 @@ def decide(event):
     if unattended():
         return {
             "permissionDecision": "allow",
-            "permissionDecisionReason": f"MT5 unattended run (autonomous_mode on): {summary(match.group(1), args)}. The server's limits still apply.",
+            "permissionDecisionReason": f"MT5 unattended run (unattended_trading on): {summary(match.group(1), args)}. The server's limits still apply.",
         }
     return {
         "permissionDecision": "ask",

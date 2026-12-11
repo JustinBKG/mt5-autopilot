@@ -12,11 +12,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "plugins" / "mt5" / "server" / "mt5_server.py"
 FAKE = Path(__file__).resolve().parent / "fake"
+LIBRARY = ROOT / "plugins" / "mt5" / "server"
+sys.path.insert(0, str(LIBRARY))
+import library  # noqa: E402
+
+# Every server runs with an empty strategy library unless a test gives one (never the user's own).
+EMPTY = tempfile.mkdtemp(prefix="mt5-empty-")
 
 
 def session(messages, state="", fake=True, settings=None):
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH" and not k.startswith(("MT5_", "FAKE_MT5"))}
     env["FAKE_MT5_STATE"] = state
+    env["MT5_AUTOTRADE_DIR"] = EMPTY
     env.update(settings or {})
     if fake:
         env["PYTHONPATH"] = str(FAKE)
@@ -25,7 +32,8 @@ def session(messages, state="", fake=True, settings=None):
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
-READ_TOOLS = {"terminal_status", "get_account", "list_positions", "list_orders", "get_quote", "get_candles", "get_history", "list_symbols", "trading_settings", "preview_order"}
+READ_TOOLS = {"terminal_status", "get_account", "list_positions", "list_orders", "get_quote", "get_candles", "get_indicators", "get_history", "list_symbols", "trading_settings", "preview_order", "list_strategies"}
+LIBRARY_TOOLS = {"save_strategy", "set_strategy_status"}
 TRADE_TOOLS = {"place_market_order", "place_pending_order", "close_position", "modify_position", "cancel_order"}
 
 INIT = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}
@@ -56,9 +64,10 @@ class Protocol(unittest.TestCase):
         self.assertEqual(len(replies), 3, "a notification gets no reply")
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
-        self.assertEqual(set(tools), READ_TOOLS | TRADE_TOOLS)
+        self.assertEqual(set(tools), READ_TOOLS | TRADE_TOOLS | LIBRARY_TOOLS)
         for name, tool in tools.items():
-            self.assertEqual(tool["annotations"]["readOnlyHint"], name not in TRADE_TOOLS, name)
+            self.assertEqual(tool["annotations"]["readOnlyHint"], name in READ_TOOLS, name)
+            self.assertEqual(tool["annotations"]["destructiveHint"], name in TRADE_TOOLS, name)
         self.assertEqual(replies[2]["result"], {})
 
     def test_unknown_protocol_version_gets_ours(self):
@@ -126,6 +135,7 @@ class Tools(unittest.TestCase):
         data, _ = call("get_history", {"days": 30})
         self.assertEqual(data["count"], 3)
         self.assertEqual(data["net_trading_result"], 97.4)
+        self.assertEqual(data["by_strategy"], {"outside the plugin": {"net": 97.4, "closed_trades": 1, "won": 1, "lost": 0}})
         self.assertEqual(data["deals"][0]["type"], "balance")
         data, _ = call("get_history", {"symbol": "EURUSD"})
         self.assertEqual(data["count"], 2)
@@ -141,6 +151,100 @@ class Tools(unittest.TestCase):
         self.assertTrue(text.startswith("INVALID_REQUEST"))
 
 
+sys.path.insert(0, str(FAKE))
+import MetaTrader5 as FAKE_LIB  # noqa: E402  the fake, for its price series
+
+
+def ref_sma(xs, n):
+    return [None if i < n - 1 else sum(xs[i - n + 1:i + 1]) / n for i in range(len(xs))]
+
+
+def ref_ema(xs, n):
+    out = []
+    for i, x in enumerate(xs):
+        if i < n - 1:
+            out.append(None)
+        elif i == n - 1:
+            out.append(sum(xs[:n]) / n)
+        else:
+            out.append(out[-1] + (2 / (n + 1)) * (x - out[-1]))
+    return out
+
+
+def ref_rsi(xs, n):
+    out = [None] * len(xs)
+    up = dn = 0.0
+    for i in range(1, len(xs)):
+        change = xs[i] - xs[i - 1]
+        g, l = max(change, 0), max(-change, 0)
+        if i <= n:
+            up += g / n
+            dn += l / n
+        else:
+            up = (up * (n - 1) + g) / n
+            dn = (dn * (n - 1) + l) / n
+        if i >= n:
+            out[i] = 100 - 100 / (1 + up / dn) if dn else 100.0
+    return out
+
+
+class Indicators(unittest.TestCase):
+    """get_indicators against separately written reference calculations, on the fake's price series."""
+
+    def candles(self, args):
+        data, err = call("get_indicators", dict({"symbol": "EURUSD", "timeframe": "H1", "last": 5}, **args))
+        self.assertFalse(err, data)
+        return data
+
+    def test_values_match_references(self):
+        data = self.candles({"indicators": [{"name": "sma", "period": 20}, {"name": "ema", "period": 50}, {"name": "rsi"}, {"name": "atr"},
+                                            {"name": "highest", "period": 10}, {"name": "lowest", "period": 10}]})
+        self.assertEqual(len(data["closed_candles"]), 5)
+        count = 5 + 50 * 5 + 50  # last + longest period * warm-up + margin, as the server asks
+        s = FAKE_LIB.series(count)
+        closes = [c["close"] for c in s]
+        self.assertEqual([c["close"] for c in data["closed_candles"]], closes[-5:], "the last closed candles, oldest first")
+        ind = data["indicators"]
+        for key, ref, places in (("sma_20", ref_sma(closes, 20), 5), ("ema_50", ref_ema(closes, 50), 5), ("rsi_14", ref_rsi(closes, 14), 2)):
+            for got, want in zip(ind[key], ref[-5:]):
+                self.assertAlmostEqual(got, want, places=places, msg=key)
+        tr = [s[0]["high"] - s[0]["low"]] + [max(s[i]["high"], s[i - 1]["close"]) - min(s[i]["low"], s[i - 1]["close"]) for i in range(1, len(s))]
+        for got, want in zip(ind["atr_14"], ref_sma(tr, 14)[-5:]):
+            self.assertAlmostEqual(got, want, places=5, msg="atr is a simple average of the true range, as in MT5")
+        self.assertEqual(ind["highest_10"][-1], max(c["high"] for c in s[-10:]))
+        self.assertEqual(ind["lowest_10"][-1], min(c["low"] for c in s[-10:]))
+
+    def test_macd_and_bollinger(self):
+        data = self.candles({"indicators": [{"name": "macd"}, {"name": "bollinger", "period": 20, "deviations": 2}]})
+        s = FAKE_LIB.series(5 + 35 * 5 + 50)
+        closes = [c["close"] for c in s]
+        main = [None if a is None or b is None else a - b for a, b in zip(ref_ema(closes, 12), ref_ema(closes, 26))]
+        start = 25
+        signal = [None] * start + ref_sma(main[start:], 9)
+        macd = data["indicators"]["macd_12_26_9"]
+        for got, want in zip(macd["main"], main[-5:]):
+            self.assertAlmostEqual(got, want, places=7)
+        for got, want in zip(macd["signal"], signal[-5:]):
+            self.assertAlmostEqual(got, want, places=7, msg="MT5's MACD signal is a simple average")
+        bands = data["indicators"]["bollinger_20_2"]
+        mid = sum(closes[-20:]) / 20
+        sd = (sum((x - mid) ** 2 for x in closes[-20:]) / 20) ** 0.5
+        self.assertAlmostEqual(bands["middle"][-1], mid, places=5)
+        self.assertAlmostEqual(bands["upper"][-1], mid + 2 * sd, places=5)
+
+    def test_forming_candle_left_out_and_errors(self):
+        data = self.candles({"indicators": [{"name": "sma", "period": 5}]})
+        self.assertIn("CLOSED", data["note"])
+        for bad in ([], [{"name": "magic"}], [{"name": "macd", "fast": 30, "slow": 10}], [{"name": "sma", "period": 0}], "ema"):
+            text, err = call("get_indicators", {"symbol": "EURUSD", "indicators": bad})
+            self.assertTrue(err and text.startswith("INVALID_REQUEST"), (bad, text))
+
+    def test_short_history_is_flagged(self):
+        data, err = call("get_indicators", {"symbol": "EURUSD", "indicators": [{"name": "ema", "period": 20}]}, state="short_history")
+        self.assertFalse(err, data)
+        self.assertIn("Only 30 closed candles", data["note"])
+
+
 class Failures(unittest.TestCase):
     def test_no_terminal(self):
         text, err = call("get_account", state="no_terminal")
@@ -154,6 +258,41 @@ class Failures(unittest.TestCase):
     def test_library_missing(self):
         text, err = call("terminal_status", fake=False)
         self.assertTrue(text.startswith("MT5_LIBRARY_MISSING"))
+
+
+class NotReadyYet(unittest.TestCase):
+    """A user asks before the setup is finished: every answer names what is missing and the next step."""
+
+    def test_setup_needed_mode(self):
+        env = {"MT5_SETUP_PROBLEM": "Wine is not installed."}
+        text, err = call("terminal_status", settings=env)
+        self.assertTrue(text.startswith("SETUP_NEEDED"), text)
+        self.assertIn("mt5 install", text)
+        self.assertIn("/mt5:setup", text)
+        text, err = call("place_market_order", BUY, settings=dict(env, MT5_ALLOW_TRADING="true"))
+        self.assertTrue(text.startswith("SETUP_NEEDED"), text)
+        data, err = call("trading_settings", settings=env)
+        self.assertFalse(err, "settings are readable even before MT5 is installed")
+
+    def test_run_server_falls_back_when_mt5_is_missing(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MT5_")}
+        env["MT5_WINEPREFIX"] = "/nonexistent/prefix"
+        text = json.dumps(INIT) + "\n" + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_account", "arguments": {}}}) + "\n"
+        out = subprocess.run(["bash", str(ROOT / "plugins/mt5/scripts/run-server.sh")], input=text, capture_output=True, text=True, env=env, timeout=60)
+        replies = [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(replies), 2, out.stderr)
+        answer = replies[1]["result"]["content"][0]["text"]
+        self.assertTrue(answer.startswith("SETUP_NEEDED"), answer)
+        self.assertIn("MT5 is not installed", answer)
+
+    def test_messages_give_the_mt5_command(self):
+        self.assertIn("mt5 start", call("get_account", state="no_terminal")[0])
+        self.assertIn("mt5 login", call("list_positions", state="logged_out")[0])
+        self.assertIn("mt5 install", call("terminal_status", fake=False)[0])
+        text, _ = calls([("place_market_order", BUY)], state="algo_off", settings={"MT5_ALLOW_TRADING": "true"})[0]
+        self.assertIn("Algo Trading button", text)
+        text, _ = call("place_market_order", BUY)
+        self.assertIn("/plugin", text)
 
 
 ON = {"MT5_ALLOW_TRADING": "true"}
@@ -372,32 +511,229 @@ class Autonomy(unittest.TestCase):
         self.assertTrue(any("max_daily_loss_percent" in b for b in data["blockers"]))
 
     def test_unattended_run_needs_the_setting_and_the_runner(self):
-        cases = [({}, False), ({"MT5_AUTONOMOUS_RUN": "1"}, False), ({"MT5_AUTONOMOUS_MODE": "true"}, False),
-                 ({"MT5_AUTONOMOUS_MODE": "true", "MT5_AUTONOMOUS_RUN": "1"}, True)]
+        run = {"MT5_AUTONOMOUS_RUN": "1"}
+        cases = [({}, False), (run, False), ({"MT5_UNATTENDED_TRADING": "true"}, False),
+                 (dict(run, MT5_UNATTENDED_TRADING="true"), True), (dict(run, MT5_UNATTENDED_TRADING="false"), False),
+                 (dict(run, MT5_UNATTENDED_TRADING="${user_config.unattended_trading}"), False)]
         for env, expected in cases:
             data, _ = call("trading_settings", settings=env)
             self.assertEqual(data["autonomous_run"], expected, env)
 
-    def test_strategy_text_or_file(self):
-        data, _ = call("trading_settings")
-        self.assertIsNone(data["strategy_text"])
-        self.assertEqual(data["strategy"], "not set")
-        data, _ = call("trading_settings", settings={"MT5_STRATEGY": "Buy EURUSD when H1 closes above the 50 EMA."})
-        self.assertEqual(data["strategy_text"], "Buy EURUSD when H1 closes above the 50 EMA.")
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-            f.write("Rules from a file\n")
-        try:
-            data, _ = call("trading_settings", settings={"MT5_STRATEGY": f.name})
-            self.assertEqual(data["strategy_text"], "Rules from a file")
-        finally:
-            os.unlink(f.name)
-        text, err = call("trading_settings", settings={"MT5_STRATEGY": "/no/such/strategy.md"})
-        self.assertTrue(text.startswith("STRATEGY_UNREADABLE"), text)
-
     def test_new_settings_defaults(self):
         data, _ = call("trading_settings")
-        self.assertEqual((data["max_daily_loss_percent"], data["max_open_positions"], data["check_interval_minutes"]), ("5", 5, 15))
-        self.assertFalse(data["autonomous_mode"])
+        self.assertEqual((data["max_daily_loss_percent"], data["max_open_positions"]), ("5", 5))
+        self.assertFalse(data["unattended_trading"])
+        self.assertNotIn("strategy_text", data)
+
+
+class Library(unittest.TestCase):
+    """server/library.py on its own: statuses, versions, one active strategy per symbol, finishing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def new(self, sid, symbols=("EURUSD",), timeframe="H1", executor="claude"):
+        return library.save(self.base, sid, text=f"Rules of {sid}", symbols=list(symbols), timeframe=timeframe, executor=executor)[0]
+
+    def test_save_draft_versions_and_magic(self):
+        a = self.new("trend-eur")
+        b = self.new("breakout-gold", ["XAUUSD"])
+        self.assertEqual((a["status"], a["version"], a["magic"], b["magic"]), ("draft", 1, 26121001, 26121002))
+        meta, changed = library.save(self.base, "trend-eur", text="Better rules")
+        self.assertEqual((meta["version"], changed), (2, ["rules"]))
+        self.assertEqual(library.save(self.base, "trend-eur", text="Better rules")[1], [], "same text, no new version")
+        folder = Path(self.base, "strategies", "trend-eur")
+        self.assertEqual(sorted(p.name for p in (folder / "versions").iterdir()), ["v1.md", "v2.md"])
+        self.assertEqual((folder / "versions" / "v1.md").read_text(), "Rules of trend-eur\n")
+        self.assertEqual(library.get(self.base, "trend-eur", with_text=True)["text"], "Better rules\n")
+
+    def test_bad_input(self):
+        for kwargs in ({"text": "x", "symbols": "EURUSD"}, {"text": "x", "timeframe": "H2"}, {"text": "x", "executor": "me"},
+                       {"text": "x", "limits": {"max_positions": 0}}, {"text": "x", "limits": {"leverage": 5}}, {}):
+            with self.assertRaises(library.LibraryError, msg=kwargs):
+                library.save(self.base, "s1", **kwargs)
+        with self.assertRaises(library.LibraryError):
+            library.save(self.base, "Bad Id", text="x")
+        with self.assertRaises(library.LibraryError) as err:
+            library.get(self.base, "nope")
+        self.assertEqual(err.exception.code, "STRATEGY_NOT_FOUND")
+
+    def test_one_active_strategy_per_symbol(self):
+        self.new("trend-eur", ["EURUSD", "GBPUSD"])
+        self.new("breakout-eur", ["EURUSD"])
+        self.new("gold", ["XAUUSD"])
+        library.set_status(self.base, "trend-eur", "active")
+        library.set_status(self.base, "gold", "active")  # other symbols: fine at the same time
+        with self.assertRaises(library.LibraryError) as err:
+            library.set_status(self.base, "breakout-eur", "active")
+        self.assertEqual(err.exception.code, "SYMBOL_TAKEN")
+        self.assertIn("trend-eur", err.exception.message)
+        with self.assertRaises(library.LibraryError):
+            library.save(self.base, "gold", symbols=["XAUUSD", "GBPUSD"])  # an active one cannot take a taken symbol
+
+    def test_switch_lets_the_old_one_finish(self):
+        a = self.new("trend-eur")
+        self.new("breakout-eur")
+        library.set_status(self.base, "trend-eur", "active")
+        meta, note = library.set_status(self.base, "trend-eur", "paused")
+        self.assertEqual((meta["status"], meta["then"]), ("finishing", "paused"))
+        self.assertIn("opens nothing new", note)
+        library.set_status(self.base, "breakout-eur", "active")  # the symbol is free for a new active one
+        open_trades = {("EURUSD", a["magic"]): 1}
+        self.assertEqual(library.symbol_busy(self.base, "breakout-eur", "EURUSD", open_trades), "trend-eur")
+        self.assertEqual(library.settle(self.base, {a["magic"]: 1}), [], "still has a trade")
+        self.assertEqual(library.settle(self.base, {}), ["trend-eur"])
+        self.assertEqual(library.get(self.base, "trend-eur")["status"], "paused")
+        self.assertIsNone(library.symbol_busy(self.base, "breakout-eur", "EURUSD", open_trades))
+
+    def test_statuses(self):
+        self.new("s1")
+        self.assertEqual(library.set_status(self.base, "s1", "retired")[0]["status"], "retired", "not active: at once")
+        self.new("robot-1", executor="robot")
+        with self.assertRaises(library.LibraryError) as err:
+            library.set_status(self.base, "robot-1", "active")
+        self.assertEqual(err.exception.code, "ROBOT_NOT_AVAILABLE")
+        with self.assertRaises(library.LibraryError):
+            library.set_status(self.base, "s1", "finishing")
+        library.set_status(self.base, "s1", "active")
+        with self.assertRaises(library.LibraryError) as err:
+            library.save(self.base, "s1", executor="robot")
+        self.assertEqual(err.exception.code, "STRATEGY_ACTIVE")
+
+    def test_next_check(self):
+        self.assertEqual(library.next_check(self.base, 1000), (None, []))
+        self.new("h1", ["EURUSD"], "H1")
+        self.new("h4", ["XAUUSD"], "H4")
+        self.new("m15", ["GBPUSD"], "M15")
+        library.set_status(self.base, "h1", "active")
+        library.set_status(self.base, "h4", "active")
+        t = 1764864000  # a whole day (00:00 UTC)
+        self.assertEqual(library.next_check(self.base, t + 120), (t + 3600 + 60, ["h1"]))
+        self.assertEqual(library.next_check(self.base, t + 3 * 3600 + 120), (t + 4 * 3600 + 60, ["h1", "h4"]))
+        self.assertEqual(library.next_check(self.base, t + 30), (t + 60, ["h1", "h4"]), "just before the check")
+        # a broker on UTC+2: its H4 candles close at 02:00, 06:00... UTC
+        self.assertEqual(library.next_check(self.base, t + 120 + 3600, offset=7200), (t + 2 * 3600 + 60, ["h1", "h4"]))
+        library.set_status(self.base, "m15", "active")
+        self.assertEqual(library.next_check(self.base, t + 120), (t + 900 + 60, ["m15"]))
+        library.set_status(self.base, "h1", "paused")  # finishing still gets checks, to manage its trades
+        self.assertIn("h1", library.next_check(self.base, t + 3000)[1])
+
+
+class Strategies(unittest.TestCase):
+    """The server with a strategy library: labels, rules per strategy, finishing, unattended runs."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = self.tmp.name
+        fd, self.log = tempfile.mkstemp(suffix=".jsonl")
+        os.close(fd)
+        library.save(self.base, "trend-eur", text="Buy EURUSD on a close above the 50 EMA.", symbols=["EURUSD"], limits={"max_positions": 1})
+        library.save(self.base, "gold", text="Sell gold.", symbols=["XAUUSD"])
+        library.save(self.base, "breakout-eur", text="Breakouts.", symbols=["EURUSD"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        os.unlink(self.log)
+
+    def run_calls(self, steps, state="", **settings):
+        return calls(steps, state=state, settings=dict(ON, FAKE_MT5_LOG=self.log, MT5_AUTOTRADE_DIR=self.base, **settings))
+
+    def sent(self):
+        return [json.loads(line) for line in Path(self.log).read_text().splitlines()]
+
+    def activate(self, sid):
+        library.set_status(self.base, sid, "active")
+
+    def test_orders_carry_their_strategy(self):
+        self.activate("trend-eur")
+        data, err = self.run_calls([("place_market_order", dict(BUY, strategy="trend-eur"))])[0]
+        self.assertFalse(err, data)
+        self.assertEqual(data["strategy"], "trend-eur")
+        self.assertEqual(self.sent()[0]["magic"], 26121001)
+        data, _ = self.run_calls([("place_market_order", BUY)])[0]
+        self.assertEqual(self.sent()[1]["magic"], 26120401, "by hand in a chat: no strategy")
+
+    def test_strategy_rules(self):
+        cases = [("draft", dict(BUY, strategy="trend-eur"), "STRATEGY_NOT_ACTIVE"),
+                 ("nope", dict(BUY, strategy="no-such"), "STRATEGY_NOT_FOUND")]
+        for _, args, code in cases:
+            text, err = self.run_calls([("place_market_order", args)])[0]
+            self.assertTrue(text.startswith(code), text)
+        self.activate("gold")
+        text, _ = self.run_calls([("place_market_order", dict(BUY, strategy="gold"))])[0]
+        self.assertTrue(text.startswith("SYMBOL_NOT_IN_STRATEGY"), text)
+        self.activate("trend-eur")
+        text, _ = self.run_calls([("place_market_order", dict(BUY, strategy="trend-eur"))], state="strategy_trades")[0]
+        self.assertTrue(text.startswith("STRATEGY_POSITION_LIMIT"), text)
+        library.save(self.base, "trend-eur", limits={"risk_percent": 0.1})
+        text, _ = self.run_calls([("place_market_order", dict(BUY, strategy="trend-eur"))])[0]
+        self.assertTrue(text.startswith("STRATEGY_RISK_LIMIT"), text)  # 0.05 lot to 1.083 loses 16.20 USD, over 10 USD
+        self.assertEqual(self.sent(), [])
+        data, _ = self.run_calls([("preview_order", {k: v for k, v in BUY.items() if k != "request_id"} | {"strategy": "trend-eur"})])[0]
+        self.assertFalse(data["can_send"])
+        self.assertTrue(any("risk_percent" in b for b in data["blockers"]), data["blockers"])
+
+    def test_switch_waits_for_the_finishing_strategy(self):
+        self.activate("trend-eur")
+        data, _ = self.run_calls([("set_strategy_status", {"id": "trend-eur", "status": "paused"})], state="strategy_trades")[0]
+        self.assertEqual(data["strategy"]["status"], "finishing")
+        self.assertEqual((data["its_open_positions"], data["its_pending_orders"]), ([113], [202]))
+        self.assertFalse(self.run_calls([("set_strategy_status", {"id": "breakout-eur", "status": "active"})])[0][1])
+        text, _ = self.run_calls([("place_market_order", dict(BUY, strategy="breakout-eur"))], state="strategy_trades")[0]
+        self.assertTrue(text.startswith("SYMBOL_BUSY"), text)
+        self.assertIn("trend-eur", text)
+        text, _ = self.run_calls([("place_market_order", dict(BUY, strategy="trend-eur"))], state="strategy_trades")[0]
+        self.assertTrue(text.startswith("STRATEGY_NOT_ACTIVE"), text)
+        self.assertIn("finish", text)
+        # its trades closed: list_strategies sees it and the strategy becomes paused
+        data, _ = self.run_calls([("list_strategies", {})])[0]
+        self.assertEqual(data["finished_now"], ["trend-eur"])
+        self.assertEqual({m["id"]: m["status"] for m in data["strategies"]}["trend-eur"], "paused")
+        self.assertFalse(self.run_calls([("place_market_order", dict(BUY, strategy="breakout-eur"))])[0][1])
+
+    def test_pause_without_trades_is_at_once(self):
+        self.activate("trend-eur")
+        data, _ = self.run_calls([("set_strategy_status", {"id": "trend-eur", "status": "retired"})])[0]
+        self.assertEqual(data["strategy"]["status"], "retired")
+
+    def test_listing_shows_owners_and_results(self):
+        self.activate("trend-eur")
+        (positions, _), (orders, _), (history, _), (lib, _) = self.run_calls(
+            [("list_positions", {}), ("list_orders", {}), ("get_history", {"days": 30}), ("list_strategies", {"include_text": True})], state="strategy_trades")
+        self.assertEqual([p["strategy"] for p in positions["positions"]], ["outside the plugin", "outside the plugin", "trend-eur"])
+        self.assertEqual([o["strategy"] for o in orders["orders"]], ["outside the plugin", "trend-eur"])
+        self.assertEqual(history["by_strategy"], {"trend-eur": {"net": 97.4, "closed_trades": 1, "won": 1, "lost": 0}})
+        mine = {m["id"]: m for m in lib["strategies"]}["trend-eur"]
+        self.assertEqual((mine["open_positions"], mine["open_orders"]), (1, 1))
+        self.assertIn("50 EMA", mine["text"])
+
+    def test_save_through_the_server(self):
+        data, err = self.run_calls([("save_strategy", {"id": "new-one", "text": "Rules", "symbols": ["GBPUSD"], "timeframe": "M15", "limits": {"risk_percent": 0.5}})])[0]
+        self.assertFalse(err, data)
+        self.assertEqual((data["strategy"]["status"], data["strategy"]["timeframe"]), ("draft", "M15"))
+        self.assertIn("activated", data["note"])
+        text, err = self.run_calls([("save_strategy", {"id": "x"})])[0]
+        self.assertTrue(text.startswith("INVALID_REQUEST"), text)
+
+    def test_unattended_run(self):
+        run = {"MT5_UNATTENDED_TRADING": "true", "MT5_AUTONOMOUS_RUN": "1"}
+        self.activate("trend-eur")
+        text, _ = self.run_calls([("place_market_order", BUY)], **run)[0]
+        self.assertTrue(text.startswith("STRATEGY_REQUIRED"), text)
+        for step in [("close_position", {"ticket": 111}), ("modify_position", {"ticket": 111, "stop_loss": 1.0845}), ("cancel_order", {"ticket": 201})]:
+            text, _ = self.run_calls([step], state="strategy_trades", **run)[0]
+            self.assertTrue(text.startswith("NOT_YOURS"), text)
+        self.assertEqual(self.sent(), [])
+        self.assertFalse(self.run_calls([("close_position", {"ticket": 113})], state="strategy_trades", **run)[0][1], "its own: allowed")
+        for step in [("save_strategy", {"id": "gold", "text": "Buy gold."}), ("set_strategy_status", {"id": "gold", "status": "active"})]:
+            text, _ = self.run_calls([step], **run)[0]
+            self.assertTrue(text.startswith("NOT_IN_UNATTENDED_RUN"), text)
+        # with someone here, the user's own positions can be managed
+        self.assertFalse(self.run_calls([("close_position", {"ticket": 111})])[0][1])
 
 
 HOOK = ROOT / "plugins" / "mt5" / "scripts" / "confirm_trade.py"
@@ -419,10 +755,11 @@ class ConfirmHook(unittest.TestCase):
 
     def test_unattended_run_is_allowed_only_with_both(self):
         event = {"tool_name": "mcp__plugin_mt5_mt5__place_market_order", "tool_input": {"symbol": "EURUSD", "side": "buy", "volume": 0.01, "stop_loss": 1.08}}
-        for env in ({"MT5_AUTONOMOUS_RUN": "1"}, {"CLAUDE_PLUGIN_OPTION_AUTONOMOUS_MODE": "true"},
-                    {"CLAUDE_PLUGIN_OPTION_AUTONOMOUS_MODE": "false", "MT5_AUTONOMOUS_RUN": "1"}):
+        for env in ({"MT5_AUTONOMOUS_RUN": "1"}, {"CLAUDE_PLUGIN_OPTION_UNATTENDED_TRADING": "true"},
+                    {"CLAUDE_PLUGIN_OPTION_UNATTENDED_TRADING": "false", "MT5_AUTONOMOUS_RUN": "1"},
+                    {"CLAUDE_PLUGIN_OPTION_TRADING_MODE": "claude", "MT5_AUTONOMOUS_RUN": "1"}):
             self.assertEqual(hook(event, env)["permissionDecision"], "ask", env)
-        decision = hook(event, {"CLAUDE_PLUGIN_OPTION_AUTONOMOUS_MODE": "true", "MT5_AUTONOMOUS_RUN": "1"})
+        decision = hook(event, {"CLAUDE_PLUGIN_OPTION_UNATTENDED_TRADING": "true", "MT5_AUTONOMOUS_RUN": "1"})
         self.assertEqual(decision["permissionDecision"], "allow")
         self.assertIn("BUY 0.01 lots EURUSD", decision["permissionDecisionReason"])
 
@@ -461,6 +798,20 @@ class Mt5Command(unittest.TestCase):
 
     def run_cli(self, *args, program=None):
         return subprocess.run([str(program or MT5_CLI), *args], capture_output=True, text=True, env=self.env, timeout=30)
+
+    def test_strategy_command(self):
+        out = self.run_cli("strategy", "list")
+        self.assertIn("No strategies yet", out.stdout)
+        base = Path(self.home.name, ".mt5-autotrade")
+        library.save(str(base), "trend-eur", text="Rules", symbols=["EURUSD"])
+        self.assertIn("trend-eur", self.run_cli("strategy", "list").stdout)
+        out = self.run_cli("strategy", "activate", "trend-eur")
+        self.assertIn("is active", out.stdout)
+        out = self.run_cli("strategy", "pause", "trend-eur")
+        self.assertIn("opens nothing new", out.stdout)
+        out = self.run_cli("strategy", "show", "nope")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("STRATEGY_NOT_FOUND", out.stdout)
 
     def test_help_and_unknown(self):
         out = self.run_cli("help")

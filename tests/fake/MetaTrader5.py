@@ -22,7 +22,7 @@ Terminal = namedtuple("Terminal", "name company build connected trade_allowed pi
 Account = namedtuple("Account", "login name server company trade_mode currency leverage balance equity profit margin margin_free margin_level margin_mode trade_allowed")
 Position = namedtuple("Position", "ticket symbol type volume price_open price_current sl tp profit swap time magic comment")
 Order = namedtuple("Order", "ticket symbol type volume_current price_open sl tp time_setup time_expiration magic comment")
-Deal = namedtuple("Deal", "ticket order position_id time type entry symbol volume price profit commission swap fee comment")
+Deal = namedtuple("Deal", "ticket order position_id time type entry symbol volume price profit commission swap fee comment magic", defaults=(0,))
 Symbol = namedtuple("Symbol", "name description path visible spread digits point trade_mode volume_min volume_max volume_step trade_contract_size currency_profit trade_stops_level filling_mode")
 Tick = namedtuple("Tick", "time bid ask")
 CheckResult = namedtuple("CheckResult", "retcode balance equity profit margin margin_free margin_level comment")
@@ -38,7 +38,11 @@ POSITIONS = [
     Position(111, "EURUSD", 0, 0.1, 1.085, 1.08612, 1.082, 1.091, 12.5, 0.0, NOW - 7200, 0, ""),
     Position(112, "XAUUSD", 1, 0.01, 2650.0, 2650.35, 0.0, 0.0, 0.0, -0.4, NOW - 3600, 7, "manual"),
 ]
+if "strategy_trades" in STATE:  # a position and a pending order of the library's first strategy
+    POSITIONS.append(Position(113, "EURUSD", 0, 0.02, 1.0855, 1.08612, 1.083, 1.09, 2.4, 0.0, NOW - 1800, 26121001, "s1"))
 ORDERS = [Order(201, "EURUSD", 2, 0.1, 1.08, 1.077, 1.09, NOW - 600, 0, 0, "")]
+if "strategy_trades" in STATE:
+    ORDERS.append(Order(202, "EURUSD", 3, 0.02, 1.0890, 1.0920, 1.0850, NOW - 900, 0, 26121001, "s2"))
 HISTORY_ORDERS = []
 _next_ticket = [900]
 
@@ -103,15 +107,29 @@ def symbol_info_tick(symbol):
     return TICKS.get(symbol)
 
 
+def series(n):
+    """A varying, repeatable price series of n hourly candles, oldest first, ending one hour before NOW."""
+    out, close = [], 1.08
+    for i in range(n):
+        open_ = close
+        close = round(1.08 + 0.0005 * ((i * 7) % 11 - 5) + 0.00002 * i, 5)
+        out.append({"time": NOW - (n - i) * 3600, "open": open_, "high": round(max(open_, close) + 0.0003, 5),
+                    "low": round(min(open_, close) - 0.0003, 5), "close": close, "tick_volume": 100, "spread": 12, "real_volume": 0})
+    return out
+
+
 def copy_rates_from_pos(symbol, timeframe, start, count):
-    return [{"time": 1764849600 + i * 3600, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085, "tick_volume": 100, "spread": 12, "real_volume": 0} for i in range(count)]
+    if "short_history" in STATE:
+        count = min(count, 30)
+    return series(count)
 
 
 def history_deals_get(start, end):
     return (
         Deal(301, 0, 0, 1764000000, 2, 0, "", 0.0, 0.0, 10000.0, 0.0, 0.0, 0.0, "deposit"),
-        Deal(302, 401, 501, 1764100000, 0, 0, "EURUSD", 0.1, 1.08, 0.0, -0.7, 0.0, 0.0, ""),
-        Deal(303, 402, 501, 1764200000, 1, 1, "EURUSD", 0.1, 1.09, 100.0, -0.7, -1.2, 0.0, ""),
+        # Position 501, opened by the first strategy of a library (magic 26121001), closed through a chat.
+        Deal(302, 401, 501, 1764100000, 0, 0, "EURUSD", 0.1, 1.08, 0.0, -0.7, 0.0, 0.0, "", 26121001),
+        Deal(303, 402, 501, 1764200000, 1, 1, "EURUSD", 0.1, 1.09, 100.0, -0.7, -1.2, 0.0, "", 26120402),
     )
 
 

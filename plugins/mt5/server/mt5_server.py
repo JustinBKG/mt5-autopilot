@@ -25,8 +25,10 @@ import sys
 import traceback
 from decimal import Decimal, InvalidOperation
 
+import library  # the strategy library, next to this file
+
 SERVER_NAME = "mt5"
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.4.0"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 ENVIRONMENTS = {0: "demo", 1: "contest", 2: "live"}
@@ -54,30 +56,42 @@ class ToolError(Exception):
 
 _lib = None
 
+# Every "not ready" message ends with the user's next step. The steps use the plugin's short
+# "mt5" command, which /mt5:setup installs.
+MT5_COMMAND_NOTE = " (If the user's terminal says \"mt5: command not found\", they run /mt5:setup in Claude Code first, then open a new terminal.)"
+
+
+def setup_step(problem, step):
+    return f"{problem} Next step for the user: {step}{MT5_COMMAND_NOTE}"
+
 
 def mt5():
     """The MetaTrader5 module, attached to a running, logged-in terminal."""
     global _lib
+    problem = os.environ.get("MT5_SETUP_PROBLEM")
+    if problem:
+        raise ToolError("SETUP_NEEDED", setup_step(
+            f"The mt5 plugin is installed, but MT5 is not set up on this computer yet: {problem}",
+            "in a terminal, `mt5 install` (installs Wine, MT5 and Python, 5 to 10 minutes; it asks their Linux password once), "
+            "then `mt5 login`, then restart Claude Code. /mt5:setup checks everything and says the same."))
     if _lib is None:
         try:
             import MetaTrader5 as lib
         except ImportError:
-            raise ToolError(
-                "MT5_LIBRARY_MISSING",
-                "The MetaTrader5 Python package is not installed in this Python. "
-                "Run plugins/mt5/setup/install-ubuntu.sh (see /mt5:setup).",
-            )
+            raise ToolError("MT5_LIBRARY_MISSING", setup_step(
+                "The MetaTrader5 Python package is not installed yet.",
+                "in a terminal, `mt5 install` (it skips what is already there), then restart Claude Code."))
         _lib = lib
     if _lib.terminal_info() is None:
         path = os.environ.get("MT5_TERMINAL_PATH")
         ok = _lib.initialize(path=path) if path else _lib.initialize()
         if not ok:
             code, message = _last_error()
-            raise ToolError(
-                "MT5_NOT_CONNECTED",
-                f"Could not attach to the MT5 terminal ({code}: {message}). "
-                "Is MT5 running in the same Wine prefix, and is Algo Trading allowed?",
-            )
+            raise ToolError("MT5_NOT_CONNECTED", setup_step(
+                f"MT5 is not running, or it does not answer ({code}: {message}).",
+                "if MT5 is closed, `mt5 start` in a terminal, wait a minute and ask again. If MT5 is open, a window "
+                "inside it is probably waiting for an answer (\"Open an account\", a login box, an update): close it, "
+                "or run `mt5 login`, which restarts MT5 logged in. On a VPS, `mt5 screen` shows MT5's window."))
     return _lib
 
 
@@ -92,7 +106,10 @@ def _last_error():
 def account_or_fail(lib):
     info = lib.account_info()
     if info is None:
-        raise ToolError("NOT_LOGGED_IN", "MT5 is running but not logged in to a trade account. Log in from MT5's File menu.")
+        raise ToolError("NOT_LOGGED_IN", setup_step(
+            "MT5 is running but not logged in to a trade account.",
+            "in a terminal, `mt5 login`: the account number, the server exactly as the broker shows it "
+            "(for example Exness-MT5Trial9) and the password. The password is typed there only, never in this chat."))
     return info
 
 
@@ -200,9 +217,24 @@ def get_account(args):
     }
 
 
+def owner_names():
+    """magic number -> who placed it: a strategy id, "manual" (by hand through a chat) or None."""
+    names = {MAGIC_OPEN: "manual"}
+    try:
+        names.update({magic: meta["id"] for magic, meta in library.by_magic(library.base_dir()).items()})
+    except (OSError, ValueError):
+        pass
+    return names
+
+
+def owner(names, magic):
+    return names.get(magic, "manual" if magic == MAGIC_MANAGE else "outside the plugin")
+
+
 def list_positions(args):
     lib = mt5()
     account_or_fail(lib)
+    names = owner_names()
     symbol = arg_symbol(args, required=False)
     data = lib.positions_get(symbol=symbol) if symbol else lib.positions_get()
     positions = [
@@ -218,6 +250,7 @@ def list_positions(args):
             "profit": p["profit"],
             "swap": p["swap"],
             "opened": broker_time(p["time"]),
+            "strategy": owner(names, p["magic"]),
             "magic": p["magic"],
             "comment": p["comment"],
         }
@@ -231,6 +264,7 @@ def list_orders(args):
     account_or_fail(lib)
     symbol = arg_symbol(args, required=False)
     data = lib.orders_get(symbol=symbol) if symbol else lib.orders_get()
+    names = owner_names()
     orders = [
         {
             "ticket": o["ticket"],
@@ -242,6 +276,7 @@ def list_orders(args):
             "take_profit": o["tp"] or None,
             "placed": broker_time(o["time_setup"]),
             "expires": broker_time(o["time_expiration"]),
+            "strategy": owner(names, o["magic"]),
             "comment": o["comment"],
         }
         for o in rows(data)
@@ -291,6 +326,165 @@ def get_candles(args):
     return {"symbol": symbol, "timeframe": timeframe, "count": len(candles), "candles": candles}
 
 
+# ---------------------------------------------------------------- indicators
+#
+# Exact values, computed here from MT5's candles, so Claude reads numbers instead of working them
+# out from raw prices. Conventions are those of MT5's built-in indicators, so values match its
+# charts: RSI with Wilder's smoothing, ATR as a simple average of the true range, MACD's signal as
+# a simple average of the MACD line, Bollinger bands from the population standard deviation, EMA
+# seeded with a simple average. Only CLOSED candles are used: the candle still forming is left out.
+
+INDICATORS = ("sma", "ema", "rsi", "atr", "macd", "bollinger", "highest", "lowest")
+WARMUP = 5  # periods of extra history, so EMA, RSI and MACD have settled to MT5's values
+
+
+def _sma(values, n):
+    out, total = [None] * len(values), 0.0
+    for i, v in enumerate(values):
+        total += v
+        if i >= n:
+            total -= values[i - n]
+        if i >= n - 1:
+            out[i] = total / n
+    return out
+
+
+def _ema(values, n):
+    out, k = [None] * len(values), 2.0 / (n + 1)
+    if len(values) < n:
+        return out
+    out[n - 1] = sum(values[:n]) / n
+    for i in range(n, len(values)):
+        out[i] = values[i] * k + out[i - 1] * (1 - k)
+    return out
+
+
+def _rsi(closes, n):
+    out = [None] * len(closes)
+    if len(closes) <= n:
+        return out
+    gains = [max(closes[i] - closes[i - 1], 0.0) for i in range(1, len(closes))]
+    losses = [max(closes[i - 1] - closes[i], 0.0) for i in range(1, len(closes))]
+    avg_gain, avg_loss = sum(gains[:n]) / n, sum(losses[:n]) / n
+    for i in range(n, len(closes)):
+        if i > n:
+            avg_gain = (avg_gain * (n - 1) + gains[i - 1]) / n
+            avg_loss = (avg_loss * (n - 1) + losses[i - 1]) / n
+        out[i] = 100.0 if avg_loss == 0 else 100.0 - 100.0 / (1 + avg_gain / avg_loss)
+    return out
+
+
+def _atr(highs, lows, closes, n):
+    true_range = [highs[0] - lows[0]] + [
+        max(highs[i], closes[i - 1]) - min(lows[i], closes[i - 1]) for i in range(1, len(closes))
+    ]
+    return _sma(true_range, n)
+
+
+def _window(values, n, pick):
+    return [pick(values[i - n + 1:i + 1]) if i >= n - 1 else None for i in range(len(values))]
+
+
+def _indicator(spec, candles):
+    """One indicator over the candles: (its key, its values or a dict of value lists)."""
+    if not isinstance(spec, dict) or spec.get("name") not in INDICATORS:
+        raise ToolError("INVALID_REQUEST", f"each indicator needs a name: one of {', '.join(INDICATORS)}.")
+    name = spec["name"]
+    closes = [c["close"] for c in candles]
+    if name == "macd":
+        fast, slow, signal = (arg_int(spec, k, d, 1, 500) for k, d in (("fast", 12), ("slow", 26), ("signal", 9)))
+        if fast >= slow:
+            raise ToolError("INVALID_REQUEST", "macd: fast must be smaller than slow.")
+        fast_ema, slow_ema = _ema(closes, fast), _ema(closes, slow)
+        main = [f - s if f is not None and s is not None else None for f, s in zip(fast_ema, slow_ema)]
+        start = next((i for i, v in enumerate(main) if v is not None), len(main))
+        sig = [None] * start + _sma(main[start:], signal)
+        hist = [m - g if m is not None and g is not None else None for m, g in zip(main, sig)]
+        return f"macd_{fast}_{slow}_{signal}", {"main": main, "signal": sig, "histogram": hist}
+    period = arg_int(spec, "period", {"rsi": 14, "atr": 14, "bollinger": 20}.get(name, 20), 1, 500)
+    if name == "sma":
+        return f"sma_{period}", _sma(closes, period)
+    if name == "ema":
+        return f"ema_{period}", _ema(closes, period)
+    if name == "rsi":
+        return f"rsi_{period}", _rsi(closes, period)
+    if name == "atr":
+        return f"atr_{period}", _atr([c["high"] for c in candles], [c["low"] for c in candles], closes, period)
+    if name == "highest":
+        return f"highest_{period}", _window([c["high"] for c in candles], period, max)
+    if name == "lowest":
+        return f"lowest_{period}", _window([c["low"] for c in candles], period, min)
+    deviations = spec.get("deviations", 2)
+    if isinstance(deviations, bool) or not isinstance(deviations, (int, float)) or not 0 < deviations <= 10:
+        raise ToolError("INVALID_REQUEST", "bollinger: deviations must be a number from 0 to 10.")
+    middle = _sma(closes, period)
+    spread = [
+        (sum((x - middle[i]) ** 2 for x in closes[i - period + 1:i + 1]) / period) ** 0.5 if middle[i] is not None else None
+        for i in range(len(closes))
+    ]
+    upper = [m + deviations * d if m is not None else None for m, d in zip(middle, spread)]
+    lower = [m - deviations * d if m is not None else None for m, d in zip(middle, spread)]
+    return f"bollinger_{period}_{deviations:g}", {"upper": upper, "middle": middle, "lower": lower}
+
+
+def _longest(spec):
+    """How many candles an indicator needs before its first value."""
+    if not isinstance(spec, dict):
+        return 20
+
+    def whole(key, default):
+        value = spec.get(key, default)
+        return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 500 else default
+
+    return whole("slow", 26) + whole("signal", 9) if spec.get("name") == "macd" else whole("period", 20)
+
+
+def get_indicators(args):
+    lib = mt5()
+    symbol = arg_symbol(args)
+    timeframe = args.get("timeframe", "H1")
+    if timeframe not in TIMEFRAMES:
+        raise ToolError("INVALID_REQUEST", f"timeframe must be one of {', '.join(TIMEFRAMES)}.")
+    specs = args.get("indicators")
+    if not isinstance(specs, list) or not 1 <= len(specs) <= 10:
+        raise ToolError("INVALID_REQUEST", "indicators must be a list of 1 to 10, for example [{\"name\": \"ema\", \"period\": 50}, {\"name\": \"rsi\"}].")
+    last = arg_int(args, "last", 3, 1, 100)
+    longest = max(_longest(spec) for spec in specs)
+    count = min(last + longest * WARMUP + 50, 5000)
+    info = ensure_symbol(lib, symbol)
+    # Position 1, not 0: the candle at position 0 is still forming.
+    data = lib.copy_rates_from_pos(symbol, getattr(lib, "TIMEFRAME_" + timeframe), 1, count)
+    if data is None:
+        code, message = _last_error()
+        raise ToolError("NO_DATA", f"MT5 returned no candles for {symbol} {timeframe} ({code}: {message}).")
+    candles = rows(data)
+    digits = info.digits
+
+    def tail(values, places):
+        return [None if v is None else round(v, places) for v in values[-last:]]
+
+    out = {}
+    for spec in specs:
+        key, values = _indicator(spec, candles)
+        # Two decimals more than the price, so "close above the average" is never decided by rounding.
+        places = 2 if key.startswith("rsi") else digits + 2
+        out[key] = {k: tail(v, places) for k, v in values.items()} if isinstance(values, dict) else tail(values, places)
+    if len(candles) < count:
+        note = f"Only {len(candles)} closed candles are available: values near the start of the history may differ slightly from MT5's chart."
+    else:
+        note = "Values match MT5's built-in indicators."
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "closed_candles": [
+            {"time": broker_time(c["time"]), "open": c["open"], "high": c["high"], "low": c["low"], "close": c["close"]}
+            for c in candles[-last:]
+        ],
+        "indicators": out,
+        "note": "Closed candles only, oldest first: the last is the most recent CLOSED candle (the one still forming is left out). Each indicator list lines up with closed_candles. " + note,
+    }
+
+
 def get_history(args):
     lib = mt5()
     account_or_fail(lib)
@@ -299,9 +493,13 @@ def get_history(args):
     # Broker times are "server time as if UTC"; a day of margin on each side keeps the range inclusive.
     end = datetime.datetime.now() + datetime.timedelta(days=1)
     start = end - datetime.timedelta(days=days + 1)
-    data = lib.history_deals_get(start, end)
+    data = rows(lib.history_deals_get(start, end))
+    names = owner_names()
+    # A trade belongs to whoever opened it: the magic of its opening deal (closing deals may carry
+    # another, for example the one of a close through a chat).
+    opened_by = {d["position_id"]: d["magic"] for d in data if d["entry"] == 0 and d["position_id"]}
     deals = []
-    for d in rows(data):
+    for d in data:
         if symbol and d["symbol"] != symbol:
             continue
         deals.append({
@@ -318,11 +516,22 @@ def get_history(args):
             "commission": d["commission"],
             "swap": d["swap"],
             "fee": d.get("fee", 0.0),
+            "strategy": owner(names, opened_by.get(d["position_id"], d["magic"])) if d["type"] in (0, 1) else None,
             "comment": d["comment"],
         })
     trading = [d for d in deals if d["type"] in ("buy", "sell")]
     net = sum(d["profit"] + d["commission"] + d["swap"] + d["fee"] for d in trading)
-    return {"days": days, "count": len(deals), "net_trading_result": round(net, 2), "deals": deals}
+    by_strategy = {}
+    for d in trading:
+        row = by_strategy.setdefault(d["strategy"], {"net": 0.0, "closed_trades": 0, "won": 0, "lost": 0})
+        result = d["profit"] + d["commission"] + d["swap"] + d["fee"]
+        row["net"] += result
+        if d["entry"] in ("out", "out_by"):
+            row["closed_trades"] += 1
+            row["won" if result > 0 else "lost"] += 1
+    for row in by_strategy.values():
+        row["net"] = round(row["net"], 2)
+    return {"days": days, "count": len(deals), "net_trading_result": round(net, 2), "by_strategy": by_strategy, "deals": deals}
 
 
 def list_symbols(args):
@@ -368,7 +577,7 @@ RETCODE_ERRORS = {
     10021: ("NO_PRICE", "The broker has no price for this symbol now."),
     10024: ("TOO_MANY_REQUESTS", "Too many requests. Wait before trying again."),
     10026: ("AUTOTRADING_DISABLED", "The broker's server has disabled automated trading for this account."),
-    10027: ("AUTOTRADING_DISABLED", "Algo Trading is off in MT5: the user turns on the Algo Trading button in MT5's toolbar."),
+    10027: ("AUTOTRADING_DISABLED", "Algo Trading is off in MT5: the user clicks the Algo Trading button in MT5's toolbar (green = on), or runs `mt5 login`, which turns it on."),
     10030: ("INVALID_FILL", "The broker does not support this order filling type for the symbol."),
     10031: ("NO_CONNECTION", "MT5 has no connection to the broker."),
     10040: ("POSITION_LIMIT", "The broker's limit on open positions is reached."),
@@ -389,29 +598,13 @@ class Settings:
         self.allowed_symbols = [s.strip() for s in raw.split(",") if s.strip()]
         self.max_daily_loss_percent = _number(env.get("MT5_MAX_DAILY_LOSS_PERCENT"), Decimal(5))
         self.max_open_positions = int(_number(env.get("MT5_MAX_OPEN_POSITIONS"), Decimal(5)))
-        self.autonomous_mode = _flag(env.get("MT5_AUTONOMOUS_MODE"), False)
-        # An unattended run: the user turned autonomous_mode on AND this server was started by the
-        # plugin's runner (scripts/autotrade.sh), which alone sets MT5_AUTONOMOUS_RUN.
-        self.autonomous_run = self.autonomous_mode and _given(env.get("MT5_AUTONOMOUS_RUN")) == "1"
-        self.check_interval_minutes = int(_number(env.get("MT5_CHECK_INTERVAL_MINUTES"), Decimal(15)))
-        self.strategy_setting = _given(env.get("MT5_STRATEGY")) or ""
+        # The master switch of unattended trading; each strategy says who executes it.
+        self.unattended_trading = _flag(env.get("MT5_UNATTENDED_TRADING"), False)
+        # An unattended run: unattended_trading is on AND this server was started by the plugin's
+        # runner (scripts/autotrade.sh), which alone sets MT5_AUTONOMOUS_RUN.
+        self.autonomous_run = self.unattended_trading and _given(env.get("MT5_AUTONOMOUS_RUN")) == "1"
         self.stop_file = _given(env.get("MT5_STOP_FILE"))
-
-    def strategy(self):
-        """The strategy text: the setting itself, or the file it names (an absolute Linux path)."""
-        raw = self.strategy_setting
-        if not raw.startswith(("/", "~")):
-            return raw
-        # The Linux home: under Wine, run-server.sh passes it as MT5_LINUX_HOME (Wine does not pass HOME on).
-        home = os.environ.get("MT5_LINUX_HOME") or os.environ.get("HOME", "~")
-        path = home + raw[1:] if raw.startswith("~") else raw
-        if os.name == "nt" and path.startswith("/"):  # Windows Python in Wine sees the Linux root as Z:
-            path = "Z:" + path.replace("/", "\\")
-        try:
-            with open(path, encoding="utf-8") as f:
-                return f.read().strip()
-        except OSError as err:
-            raise ToolError("STRATEGY_UNREADABLE", f"The strategy setting names the file {raw}, which could not be read ({err.strerror}). Nothing was traded.")
+        self.library = library.base_dir(env)
 
     def stopped(self):
         return bool(self.stop_file) and os.path.exists(self.stop_file)
@@ -426,10 +619,8 @@ class Settings:
             "allowed_symbols": self.allowed_symbols or "any",
             "max_daily_loss_percent": str(self.max_daily_loss_percent),
             "max_open_positions": self.max_open_positions,
-            "autonomous_mode": self.autonomous_mode,
+            "unattended_trading": self.unattended_trading,
             "autonomous_run": self.autonomous_run,
-            "check_interval_minutes": self.check_interval_minutes,
-            "strategy": "set" if self.strategy_setting else "not set",
             "stop_file_present": self.stopped(),
         }
 
@@ -460,7 +651,7 @@ def trading_gate(lib):
     """The settings, account and environment, once every condition for trading holds."""
     settings = Settings()
     if not settings.allow_trading:
-        raise ToolError("TRADING_OFF", "Trading is off in the mt5 plugin's settings. Only the user can turn it on: /plugin → mt5 → configure → allow_trading.")
+        raise ToolError("TRADING_OFF", "Trading is off in the mt5 plugin's settings, so nothing was sent. Only the user can turn it on: /plugin → mt5 → configure → allow_trading, then restart Claude Code. Until then Claude can read the account and prices, and preview orders.")
     acc = account_or_fail(lib)
     environment = ENVIRONMENTS.get(acc.trade_mode, "unknown")
     if environment == "unknown":
@@ -468,9 +659,13 @@ def trading_gate(lib):
     if environment == "live" and not settings.allow_live:
         raise ToolError("LIVE_REFUSED", f"Account {acc.login} is a LIVE account, and live trading is off in the mt5 plugin's settings (allow_live). Nothing was sent.")
     if not acc.trade_allowed:
-        raise ToolError("ACCOUNT_READ_ONLY", "This login cannot trade: it is probably the investor (read-only) password, or the broker disabled trading. Log in with the master password in MT5 to trade.")
+        raise ToolError("ACCOUNT_READ_ONLY", setup_step(
+            "This login cannot trade: it was probably made with the investor (read-only) password, or the broker disabled trading on the account.",
+            "`mt5 login` again with the account's main (master) password."))
     if not lib.terminal_info().trade_allowed:
-        raise ToolError("AUTOTRADING_DISABLED", "Algo Trading is off in MT5: the user turns on the Algo Trading button in MT5's toolbar.")
+        raise ToolError("AUTOTRADING_DISABLED", setup_step(
+            "Algo Trading is off in MT5, so MT5 refuses orders from programs. Nothing was sent.",
+            "click the Algo Trading button in MT5's toolbar so it turns green, or run `mt5 login`, which turns it on."))
     return settings, acc, environment
 
 
@@ -559,10 +754,17 @@ def recent_window():
     return now - datetime.timedelta(days=3), now + datetime.timedelta(days=1)
 
 
-def opened_in_last_day(lib, broker_now):
+def plugin_magic(magic):
+    """Orders this plugin opened: by hand through a chat (MAGIC_OPEN) or by a strategy."""
+    return magic == MAGIC_OPEN or library.is_strategy_magic(magic)
+
+
+def opened_in_last_day(lib, broker_now, magic=None):
+    """Orders opened in the last 24 hours: all of this plugin's, or one strategy's (magic)."""
     since = broker_now - 86400
-    done = [o for o in rows(lib.history_orders_get(*recent_window())) if o["magic"] == MAGIC_OPEN and o["time_setup"] >= since]
-    active = [o for o in rows(lib.orders_get()) if o["magic"] == MAGIC_OPEN and o["time_setup"] >= since]
+    mine = (lambda m: m == magic) if magic is not None else plugin_magic
+    done = [o for o in rows(lib.history_orders_get(*recent_window())) if mine(o["magic"]) and o["time_setup"] >= since]
+    active = [o for o in rows(lib.orders_get()) if mine(o["magic"]) and o["time_setup"] >= since]
     return len(done) + len(active)
 
 
@@ -611,9 +813,78 @@ def find_request(lib, tag):
         if p["comment"] == tag:
             return {"already_sent": True, "as": "position", "ticket": p["ticket"]}
     for o in rows(lib.history_orders_get(*recent_window())):
-        if o["comment"] == tag and o["magic"] == MAGIC_OPEN:
+        if o["comment"] == tag and plugin_magic(o["magic"]):
             return {"already_sent": True, "as": "order", "ticket": o["ticket"], "note": "That order is no longer open (filled and closed, cancelled or rejected): see get_history."}
     return None
+
+
+# ---------------------------------------------------------------- strategies
+
+def library_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except library.LibraryError as err:
+        raise ToolError(err.code, err.message)
+    except OSError as err:
+        raise ToolError("LIBRARY_ERROR", f"The strategy library could not be read or written ({err}).")
+
+
+def open_counts(lib):
+    positions, orders = rows(lib.positions_get()), rows(lib.orders_get())
+    out = {"positions_by_magic": {}, "orders_by_magic": {}, "all_by_magic": {}, "by_symbol_magic": {}}
+    for kind, items in (("positions_by_magic", positions), ("orders_by_magic", orders)):
+        for item in items:
+            magic = item["magic"]
+            out[kind][magic] = out[kind].get(magic, 0) + 1
+            out["all_by_magic"][magic] = out["all_by_magic"].get(magic, 0) + 1
+            key = (item["symbol"], magic)
+            out["by_symbol_magic"][key] = out["by_symbol_magic"].get(key, 0) + 1
+    return out
+
+
+def strategy_for_order(lib, settings, args, symbol, broker_now):
+    """The strategy an opening order belongs to, checked against the library: (meta or None, magic).
+    No strategy: an order placed by hand through a chat (refused in unattended runs)."""
+    sid = args.get("strategy")
+    if sid is None:
+        if settings.autonomous_run:
+            raise ToolError("STRATEGY_REQUIRED", "In an unattended run every order names its strategy (the strategy argument).")
+        return None, MAGIC_OPEN
+    meta = library_call(library.get, settings.library, sid)
+    if meta["status"] != "active":
+        extra = ": it opens nothing new and only manages its open positions until they are closed" if meta["status"] == "finishing" else ""
+        raise ToolError("STRATEGY_NOT_ACTIVE", f"Strategy {sid} is {meta['status']}{extra}. Only an active strategy opens trades.")
+    if meta["executor"] != "claude":
+        raise ToolError("STRATEGY_NOT_CLAUDE", f"Strategy {sid} is executed by a robot, not by Claude.")
+    if symbol not in meta["symbols"]:
+        raise ToolError("SYMBOL_NOT_IN_STRATEGY", f"{symbol} is not one of strategy {sid}'s symbols ({', '.join(meta['symbols'])}).")
+    counts = open_counts(lib)
+    busy = library_call(library.symbol_busy, settings.library, sid, symbol, counts["by_symbol_magic"])
+    if busy:
+        raise ToolError("SYMBOL_BUSY", f"{symbol} still has open trades of strategy {busy}, which is finishing. Strategy {sid} opens trades on {symbol} once those are closed.")
+    limits = meta.get("limits", {})
+    if "max_positions" in limits and counts["positions_by_magic"].get(meta["magic"], 0) >= limits["max_positions"]:
+        raise ToolError("STRATEGY_POSITION_LIMIT", f"Strategy {sid} already has {limits['max_positions']} open positions, its max_positions.")
+    if "max_trades_per_day" in limits and opened_in_last_day(lib, broker_now, meta["magic"]) >= limits["max_trades_per_day"]:
+        raise ToolError("STRATEGY_DAILY_LIMIT", f"Strategy {sid} opened {limits['max_trades_per_day']} trades in the last 24 hours, its max_trades_per_day.")
+    return meta, meta["magic"]
+
+
+def check_strategy_risk(meta, summary, acc):
+    limit = (meta or {}).get("limits", {}).get("risk_percent")
+    loss = summary.get("loss_at_stop_loss")
+    if limit is not None and isinstance(loss, (int, float)) and -loss > acc.balance * limit / 100:
+        raise ToolError("STRATEGY_RISK_LIMIT", f"This order risks {-loss:.2f} {acc.currency} at its stop loss, over strategy {meta['id']}'s risk_percent of {limit}% ({acc.balance * limit / 100:.2f} {acc.currency}). Use a smaller volume or a closer stop.")
+
+
+def own_in_unattended_run(settings, magic, what):
+    """In an unattended run Claude only manages what its own Claude strategies opened."""
+    if not settings.autonomous_run:
+        return
+    meta = library_call(library.by_magic, settings.library).get(magic)
+    if not meta or meta["executor"] != "claude" or meta["status"] not in ("active", "finishing"):
+        owner = f"strategy {meta['id']} ({meta['status']})" if meta else ("a trade placed by hand" if magic == MAGIC_OPEN else "something outside the plugin's strategies")
+        raise ToolError("NOT_YOURS", f"{what} belongs to {owner}. In an unattended run Claude only manages positions and orders of its active or finishing strategies.")
 
 
 def risk_of(lib, side, symbol, volume, entry, stop_loss, take_profit):
@@ -721,6 +992,11 @@ def preview_order(args):
     request, summary, broker_now = plan_order(lib, args, settings, pending)
     check = lib.order_check(request)
     blockers = []
+    try:
+        meta, _ = strategy_for_order(lib, settings, args, summary["symbol"], broker_now)
+        check_strategy_risk(meta, summary, acc)
+    except ToolError as err:
+        blockers.append(err.message)
     if not settings.allow_trading:
         blockers.append("allow_trading is off in the plugin's settings")
     if environment != "demo" and environment != "contest" and not settings.allow_live:
@@ -754,9 +1030,11 @@ def place_order(args, pending):
     check_daily_limit(lib, settings, broker_now)
     for code, message in opening_blockers(lib, acc, settings, broker_now):
         raise ToolError(code, message)
-    request["comment"] = tag
+    meta, magic = strategy_for_order(lib, settings, args, summary["symbol"], broker_now)
+    check_strategy_risk(meta, summary, acc)
+    request.update(comment=tag, magic=magic)
     result = send(lib, request)
-    return {"account": {"login": acc.login, "environment": environment}, "order": summary, "result": result}
+    return {"account": {"login": acc.login, "environment": environment}, "strategy": meta["id"] if meta else None, "order": summary, "result": result}
 
 
 def place_market_order(args):
@@ -778,6 +1056,7 @@ def close_position(args):
     lib = mt5()
     settings, acc, environment = trading_gate(lib)
     position = position_or_fail(lib, arg_ticket(args))
+    own_in_unattended_run(settings, position.magic, f"Position {position.ticket}")
     info = ensure_symbol(lib, position.symbol)
     volume = arg_decimal(args, "volume", required=False) or Decimal(str(position.volume))
     if volume > Decimal(str(position.volume)):
@@ -797,6 +1076,7 @@ def modify_position(args):
     lib = mt5()
     settings, acc, environment = trading_gate(lib)
     position = position_or_fail(lib, arg_ticket(args))
+    own_in_unattended_run(settings, position.magic, f"Position {position.ticket}")
     if "stop_loss" not in args and "take_profit" not in args:
         raise ToolError("INVALID_REQUEST", "Give stop_loss, take_profit or both (null removes one).")
     current_sl = Decimal(str(position.sl)) if position.sl else None
@@ -831,13 +1111,82 @@ def cancel_order(args):
     found = lib.orders_get(ticket=ticket)
     if not found:
         raise ToolError("ORDER_NOT_FOUND", f"No pending order {ticket}. Use list_orders for the tickets.")
+    own_in_unattended_run(settings, found[0].magic, f"Pending order {ticket}")
     result = send(lib, {"action": ACTION_REMOVE, "order": ticket, "magic": MAGIC_MANAGE})
     return {"account": {"login": acc.login, "environment": environment}, "cancelled": ticket, "symbol": found[0].symbol, "result": result}
 
 
 def trading_settings(args):
+    return Settings().public()
+
+
+def not_in_unattended_run(settings, what):
+    if settings.autonomous_run:
+        raise ToolError("NOT_IN_UNATTENDED_RUN", f"{what} is for the user, in a chat: an unattended run never changes the strategy library.")
+
+
+def list_strategies(args):
     settings = Settings()
-    return dict(settings.public(), strategy_text=settings.strategy() or None)
+    include_text = args.get("include_text", False)
+    ids = args.get("ids")
+    if not isinstance(include_text, bool) or (ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids))):
+        raise ToolError("INVALID_REQUEST", "include_text is true or false; ids is a list of strategy ids.")
+    counts, settled = None, []
+    try:
+        counts = open_counts(mt5())
+    except ToolError:
+        pass  # MT5 not ready: list the library without open trades
+    if counts is not None:
+        settled = library_call(library.settle, settings.library, counts["all_by_magic"])
+    items = library_call(library.load_all, settings.library, include_text)
+    if ids:
+        items = [m for m in items if m["id"] in ids]
+    for meta in items:
+        meta["open_positions"] = counts["positions_by_magic"].get(meta["magic"], 0) if counts else None
+        meta["open_orders"] = counts["orders_by_magic"].get(meta["magic"], 0) if counts else None
+    return {
+        "strategies": items,
+        "finished_now": settled,
+        "unattended_trading": settings.unattended_trading,
+        "note": "One active strategy per symbol. A finishing strategy opens nothing new and manages its open trades until they are closed. Trades carry the strategy's magic number; trades placed by hand through a chat carry %d." % MAGIC_OPEN,
+    }
+
+
+def save_strategy(args):
+    settings = Settings()
+    not_in_unattended_run(settings, "Saving a strategy")
+    meta, changed = library_call(
+        library.save, settings.library, args.get("id"), text=args.get("text"), name=args.get("name"),
+        executor=args.get("executor"), symbols=args.get("symbols"), timeframe=args.get("timeframe"), limits=args.get("limits"),
+    )
+    if not changed:
+        note = "Nothing changed."
+    elif meta["status"] in ("active", "finishing"):
+        note = f"Saved ({', '.join(changed)}): it applies from the strategy's next check."
+    else:
+        note = f"Saved ({', '.join(changed)}). It is {meta['status']}: it trades only once activated (set_strategy_status, or mt5 strategy activate {meta['id']})."
+    return {"strategy": meta, "changed": changed, "note": note}
+
+
+def set_strategy_status(args):
+    settings = Settings()
+    not_in_unattended_run(settings, "Changing a strategy's status")
+    meta, note = library_call(library.set_status, settings.library, args.get("id"), args.get("status"))
+    out = {"strategy": meta, "note": note}
+    if meta["status"] == "finishing":
+        try:
+            lib = mt5()
+            out["its_open_positions"] = [p["ticket"] for p in rows(lib.positions_get()) if p["magic"] == meta["magic"]]
+            out["its_pending_orders"] = [o["ticket"] for o in rows(lib.orders_get()) if o["magic"] == meta["magic"]]
+            if not out["its_open_positions"] and not out["its_pending_orders"]:
+                library_call(library.settle, settings.library, {})
+                out["strategy"] = library_call(library.get, settings.library, meta["id"])
+                out["note"] = f"{meta['id']} had no open trades: it is {out['strategy']['status']} now."
+        except ToolError:
+            out["its_open_positions"] = None  # MT5 not ready: it finishes when its trades are seen closed
+    if not settings.unattended_trading and meta["status"] == "active":
+        out["note"] += " Unattended trading is off (the plugin's unattended_trading setting), so nothing runs until the user turns it on."
+    return out
 
 
 def _schema(properties=None, required=()):
@@ -860,6 +1209,8 @@ ORDER_PROPS = dict(
     price={"type": "number", "description": "Pending orders only: the price the order waits for."},
     expires_in_hours={"type": "integer", "minimum": 1, "maximum": 720, "description": "Pending orders only: cancel after this many hours. Left out: until cancelled."},
 )
+STRATEGY_PROP = {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,30}$", "description": "The id of the active strategy this order belongs to (list_strategies). Required in unattended runs; leave it out for a trade the user asks for by hand in a chat."}
+STRATEGY_ID = {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,30}$", "description": "The strategy's id: 2 to 31 lowercase letters, digits or dashes, for example trend-eurusd."}
 REQUEST_ID_PROP = {"type": "string", "pattern": "^[A-Za-z0-9-]{6,24}$", "description": "A new id for each new order (6-24 letters, digits, dashes). Retrying the same order? Send the SAME id: the server will not send it twice."}
 
 TOOLS = {
@@ -873,6 +1224,24 @@ TOOLS = {
         "timeframe": {"type": "string", "enum": list(TIMEFRAMES), "default": "H1"},
         "count": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 100},
     }, ["symbol"])),
+    "get_indicators": (get_indicators, "Exact indicator values on CLOSED candles (the forming one is left out), computed like MT5's built-in indicators: sma, ema, rsi, atr, macd, bollinger, highest (highest high), lowest (lowest low). Use this instead of computing indicators from get_candles yourself. Returns the last N closed candles and each indicator lined up with them, oldest first.", _schema({
+        "symbol": SYMBOL_PROP,
+        "timeframe": {"type": "string", "enum": list(TIMEFRAMES), "default": "H1"},
+        "indicators": {"type": "array", "minItems": 1, "maxItems": 10, "description": "For example [{\"name\": \"ema\", \"period\": 50}, {\"name\": \"rsi\", \"period\": 14}, {\"name\": \"macd\"}, {\"name\": \"bollinger\", \"period\": 20, \"deviations\": 2}]. Defaults: rsi and atr 14, bollinger 20 and 2, macd 12/26/9, others 20.", "items": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "enum": list(INDICATORS)},
+                "period": {"type": "integer", "minimum": 1, "maximum": 500},
+                "fast": {"type": "integer", "minimum": 1, "maximum": 500},
+                "slow": {"type": "integer", "minimum": 1, "maximum": 500},
+                "signal": {"type": "integer", "minimum": 1, "maximum": 500},
+                "deviations": {"type": "number", "exclusiveMinimum": 0, "maximum": 10},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        }},
+        "last": {"type": "integer", "minimum": 1, "maximum": 100, "default": 3, "description": "How many of the latest closed candles to return values for."},
+    }, ["symbol", "indicators"])),
     "get_history": (get_history, "Closed deals of the last N days (default 7), optionally for one symbol, with the net trading result.", _schema({
         "days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 7},
         "symbol": SYMBOL_PROP,
@@ -881,10 +1250,31 @@ TOOLS = {
         "query": {"type": "string", "maxLength": 32},
         "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
     })),
-    "trading_settings": (trading_settings, "The plugin's settings as the user set them: whether trading and live accounts are allowed, max lots, max orders a day, allowed symbols, required stop loss, max daily loss, max open positions, unattended (autonomous) mode and whether this is an unattended run, and the strategy text to follow in one.", _schema()),
-    "preview_order": (preview_order, "Check an order WITHOUT sending it: the price, margin, loss at the stop loss, profit at the take profit, free margin after, and anything that would block it. Give kind and price for a pending order; leave them out for a market order. Call this before proposing a trade.", _schema(ORDER_PROPS, ["symbol", "side", "volume"])),
-    "place_market_order": (place_market_order, "TRADES: open a position at market. The user must have confirmed this exact order. Refused unless the plugin's settings allow it.", _schema(dict(MARKET_PROPS, request_id=REQUEST_ID_PROP), ["symbol", "side", "volume", "request_id"])),
-    "place_pending_order": (place_pending_order, "TRADES: place a limit or stop order at a price. The user must have confirmed this exact order. Refused unless the plugin's settings allow it.", _schema(dict(ORDER_PROPS, request_id=REQUEST_ID_PROP), ["symbol", "side", "volume", "kind", "price", "request_id"])),
+    "trading_settings": (trading_settings, "The plugin's account-wide settings as the user set them: whether trading and live accounts are allowed, max lots, max orders a day, allowed symbols, required stop loss, max daily loss, max open positions, whether unattended trading is on, whether this is an unattended run, and whether the emergency stop file is present.", _schema()),
+    "list_strategies": (list_strategies, "The user's strategy library: each strategy's id, name, executor (claude or robot), status (draft, tested, active, finishing, paused, retired), symbols, timeframe, own limits, version, magic number and open positions and orders. include_text adds the rules. A finishing strategy whose trades are all closed takes its next status here.", _schema({
+        "include_text": {"type": "boolean", "default": False, "description": "Add each strategy's rules (text)."},
+        "ids": {"type": "array", "items": STRATEGY_ID, "description": "Only these strategies."},
+    })),
+    "save_strategy": (save_strategy, "Create a strategy (as a draft) or change one: its rules, name, executor, symbols, timeframe or own limits. Changed rules make a new version, and the old one is kept. Only when the user asked for it, in a chat; never in an unattended run.", _schema({
+        "id": STRATEGY_ID,
+        "text": {"type": "string", "maxLength": 20000, "description": "The rules, in words: entries, exits, stops, sizing, when not to trade."},
+        "name": {"type": "string", "maxLength": 60},
+        "executor": {"type": "string", "enum": ["claude", "robot"], "description": "Who executes it: claude (checks at each candle close) or robot (an Expert Advisor in MT5; coming later)."},
+        "symbols": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 20, "description": "The broker's exact symbol names."},
+        "timeframe": {"type": "string", "enum": list(library.TIMEFRAME_MINUTES), "description": "The candles it decides on: it is checked one minute after each of their closes."},
+        "limits": {"type": "object", "description": "Its own limits, inside the account-wide ones.", "properties": {
+            "max_positions": {"type": "integer", "minimum": 1, "maximum": 100},
+            "max_trades_per_day": {"type": "integer", "minimum": 1, "maximum": 500},
+            "risk_percent": {"type": "number", "minimum": 0.01, "maximum": 100, "description": "Most of the balance one trade may lose at its stop loss, in %."},
+        }, "additionalProperties": False},
+    }, ["id"])),
+    "set_strategy_status": (set_strategy_status, "Activate, pause or retire a strategy, only when the user asked for it in a chat. One active strategy per symbol. Pausing or retiring an active strategy lets it finish: it opens nothing new and manages its open positions until they are closed (the user can also close them now with close_position).", _schema({
+        "id": STRATEGY_ID,
+        "status": {"type": "string", "enum": ["active", "paused", "retired"]},
+    }, ["id", "status"])),
+    "preview_order": (preview_order, "Check an order WITHOUT sending it: the price, margin, loss at the stop loss, profit at the take profit, free margin after, and anything that would block it (the strategy's limits included). Give kind and price for a pending order; leave them out for a market order. Call this before proposing a trade.", _schema(dict(ORDER_PROPS, strategy=STRATEGY_PROP), ["symbol", "side", "volume"])),
+    "place_market_order": (place_market_order, "TRADES: open a position at market. The user must have confirmed this exact order. Refused unless the plugin's settings allow it.", _schema(dict(MARKET_PROPS, request_id=REQUEST_ID_PROP, strategy=STRATEGY_PROP), ["symbol", "side", "volume", "request_id"])),
+    "place_pending_order": (place_pending_order, "TRADES: place a limit or stop order at a price. The user must have confirmed this exact order. Refused unless the plugin's settings allow it.", _schema(dict(ORDER_PROPS, request_id=REQUEST_ID_PROP, strategy=STRATEGY_PROP), ["symbol", "side", "volume", "kind", "price", "request_id"])),
     "close_position": (close_position, "TRADES: close an open position, in full or in part (volume). The user must have confirmed it.", _schema({
         "ticket": {"type": "integer", "description": "The position's ticket, from list_positions."},
         "volume": VOLUME_PROP,
@@ -900,6 +1290,8 @@ TOOLS = {
 }
 TRADING_TOOLS = {"place_market_order", "place_pending_order", "close_position", "modify_position", "cancel_order"}
 TRADING = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+LIBRARY_TOOLS = {"save_strategy", "set_strategy_status"}
+LIBRARY_WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 
 
 # ---------------------------------------------------------------- protocol
@@ -932,13 +1324,13 @@ def handle(message):
             "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-            "instructions": "Access to the user's MetaTrader 5 terminal. Call terminal_status first, and always say whether the account is demo or LIVE. Never trade without the user's explicit yes to that exact order (use preview_order to show it first), except in an unattended run: trading_settings says autonomous_run true, and then only by the strategy it gives.",
+            "instructions": "Access to the user's MetaTrader 5 terminal. Call terminal_status first, and always say whether the account is demo or LIVE. If a tool says something is not set up or not ready (SETUP_NEEDED, MT5_NOT_CONNECTED, NOT_LOGGED_IN, TRADING_OFF, AUTOTRADING_DISABLED...), tell the user in plain words what is missing and the exact next step the message gives; never ask for their broker password. Never trade without the user's explicit yes to that exact order (use preview_order to show it first), except in an unattended run: trading_settings says autonomous_run true, and then only by the user's active strategies (list_strategies), each order naming its strategy. Change the strategy library (save_strategy, set_strategy_status) only when the user asks.",
         }
     elif method == "ping":
         result = {}
     elif method == "tools/list":
         result = {"tools": [
-            {"name": name, "description": desc, "inputSchema": schema, "annotations": TRADING if name in TRADING_TOOLS else READ_ONLY}
+            {"name": name, "description": desc, "inputSchema": schema, "annotations": TRADING if name in TRADING_TOOLS else LIBRARY_WRITE if name in LIBRARY_TOOLS else READ_ONLY}
             for name, (_, desc, schema) in TOOLS.items()
         ]}
     elif method == "tools/call":

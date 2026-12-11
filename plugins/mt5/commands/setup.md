@@ -1,21 +1,46 @@
 ---
-description: Check the MT5 setup on this computer and say the next step
-allowed-tools: Bash(ls:*), Bash(find:*), Bash(wine --version), Bash(command -v:*), Bash(bash ${CLAUDE_PLUGIN_ROOT}/scripts/mt5 link)
+description: Check the whole MT5 setup (install, login, trading, unattended trading) and say the one next step
+allowed-tools: Bash(ls:*), Bash(find:*), Bash(wine --version), Bash(command -v:*), Bash(bash ${CLAUDE_PLUGIN_ROOT}/scripts/mt5 link), Bash(bash ${CLAUDE_PLUGIN_ROOT}/scripts/mt5 status)
 ---
 
-Check, without installing or changing anything:
+Check where the user is in the setup, without installing or changing anything except step 1, and tell them **the one next step**.
 
-1. Wine: `command -v wine` and `wine --version`.
-2. The Wine prefix: `${MT5_WINEPREFIX:-$HOME/.mt5}` (default `~/.mt5`) and whether it has `drive_c`.
-3. MT5: `find <prefix>/drive_c -maxdepth 4 -iname terminal64.exe`.
-4. Windows Python: `<prefix>/drive_c/Python312/python.exe`.
+## Checks, in order
 
-5. Run `bash ${CLAUDE_PLUGIN_ROOT}/scripts/mt5 link`: it puts the short `mt5` command in `~/.local/bin` (nothing else is changed). Every step below uses it; if it says to open a new terminal, tell the user.
+1. **The `mt5` command**: run `bash ${CLAUDE_PLUGIN_ROOT}/scripts/mt5 link`. It puts the short `mt5` command in `~/.local/bin` (nothing else changes). If it says to open a new terminal, include that in the next step.
+2. **Installed**: Wine (`command -v wine`), the Wine prefix (`${MT5_WINEPREFIX:-$HOME/.mt5}/drive_c`), MT5 (`find <prefix>/drive_c -maxdepth 4 -iname terminal64.exe`), Windows Python (`<prefix>/drive_c/Python312/python.exe`).
+3. **MT5 running and logged in**: the mt5 `terminal_status` tool. `SETUP_NEEDED` right after an install means Claude Code needs a restart.
+4. **Algo Trading** on (`terminal.algo_trading_allowed` in `terminal_status`).
+5. **Trading with Claude** (optional): `allow_trading` in `trading_settings`.
+6. **Unattended trading** (optional, only if they asked about it or turned any of it on): `bash ${CLAUDE_PLUGIN_ROOT}/scripts/mt5 status`. Its last line is the runner's own next step.
 
-Then tell the user the first missing step, and the steps after it:
+Stop checking at the first thing missing: later checks depend on it.
 
-- **Anything missing (Wine, prefix, MT5 or Python):** they run `mt5 install` in their own terminal. It installs the missing system packages with apt (it asks their Linux password), then MT5 from MetaQuotes, Python from python.org and the MetaTrader5 package from PyPI. It works on a desktop PC and on a VPS with no screen. Do not run it for them.
-- **All installed:** they run `mt5 login` in their own terminal (not through you: it asks for their broker password). It logs MT5 in, saves the password inside MT5 and turns on Algo Trading, with no screen needed. Then `/mt5:status`.
-- **To trade while away:** settings under `/plugin` → mt5 → configure (`allow_trading`, `autonomous_mode`, `strategy` and the limits), with `/mt5:strategy` to write the strategy, then `mt5 autotrade once` to try one check and `mt5 autotrade install` to keep it running (`mt5 stop` is the emergency stop). `/mt5:report` tells them later what happened.
+## Answer
 
-Never ask for, read or store their broker password: they type it only into MT5.
+A short checklist, then the next step in a box of its own:
+
+> **MT5 setup**
+> ✅ `mt5` command
+> ✅ MT5 installed
+> ❌ MT5 logged in to a trade account
+> ⬜ Algo Trading · ⬜ trading with Claude · ⬜ unattended trading
+>
+> **Next step** — in a terminal: `mt5 login`
+> It asks your account number, the server exactly as your broker shows it (for example `Exness-MT5Trial9`) and your password. Type the password there only, never here. Then come back and run `/mt5:setup` again.
+
+The next step for each missing item:
+
+| Missing | Next step |
+|---|---|
+| `mt5` command not found in their terminal | Open a new terminal (or run `~/.local/bin/mt5`) |
+| Anything in check 2 | `mt5 install` in a terminal (5–10 minutes, asks the Linux password once for system packages), then restart Claude Code |
+| `SETUP_NEEDED` although installed | Restart Claude Code (`/exit`, then `claude`) |
+| MT5 not running (`MT5_NOT_CONNECTED`) | `mt5 start`; if MT5 is open, a window inside it is waiting: close it, or `mt5 login` |
+| Not logged in, or read-only login | `mt5 login` |
+| Algo Trading off | Click the Algo Trading button in MT5 (green), or `mt5 login` |
+| `allow_trading` off | Only if they want Claude to trade: `/plugin` → mt5 → configure → `allow_trading`, then restart Claude Code. Each trade still asks them |
+| Unattended trading not ready | The last line of `mt5 status`; to write a strategy, `/mt5:strategy`; to activate one, `/mt5:strategies` |
+| Everything done | Say so, and what they can do now: ask for prices or their positions, place a trade (it asks first), `/mt5:strategy` to write a strategy, `/mt5:strategies` for the library, `/mt5:report` |
+
+Commands that ask for a password (`mt5 install`, `mt5 login`) are theirs to run in their own terminal: give the command, do not run it. Never ask for, read or store their broker password.

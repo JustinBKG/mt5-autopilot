@@ -1,7 +1,7 @@
 {
   "name": "mt5",
   "displayName": "MT5 (local)",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Your MetaTrader 5 terminal in Claude Code, through MetaQuotes' official Python package: account, positions, prices, history, and trading with limits the server enforces (off until you allow it, demo only unless you allow live, max lots, orders a day, symbols, required stop loss, max daily loss, max open positions) and a confirmation for every trade, or, if you turn it on, unattended trading by your written strategy.",
   "author": {
     "name": "Justin BONKOUNGOU"
@@ -62,23 +62,11 @@
       "description": "No new order while this many positions are open on the account.",
       "default": "5"
     },
-    "autonomous_mode": {
+    "unattended_trading": {
       "type": "boolean",
-      "title": "Unattended (autonomous) trading",
-      "description": "On: runs started by the plugin's runner (scripts/autotrade.sh) trade by your strategy WITHOUT asking you for each order. All other limits still apply. Off: every trade needs your yes.",
+      "title": "Unattended trading (master switch)",
+      "description": "On: your ACTIVE strategies trade without asking you for each order (Claude strategies at each candle close, through mt5 autotrade). Off: nothing trades on its own. Your strategies are in /mt5:strategies. Trades you confirm in a chat work either way, and every limit always applies.",
       "default": false
-    },
-    "strategy": {
-      "type": "string",
-      "title": "Strategy for unattended trading",
-      "description": "The rules Claude follows when trading alone: symbols, timeframe, entry and exit rules, stop loss, risk per trade. Either the text itself, or the absolute path of a text file holding it. Empty: unattended runs never trade.",
-      "default": ""
-    },
-    "check_interval_minutes": {
-      "type": "string",
-      "title": "Unattended check interval, minutes",
-      "description": "How often the runner starts Claude to check the market and apply the strategy. Each check uses your Claude usage.",
-      "default": "15"
     }
   }
 }

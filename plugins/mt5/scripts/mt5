@@ -6,8 +6,12 @@
 #   mt5 start              open MT5 (on your desktop, or a virtual screen on a VPS)
 #   mt5 screen             look at MT5's screen over VNC (for a VPS)
 #
-#   mt5 autotrade once     one unattended check now, by your strategy
-#   mt5 autotrade install  keep checking every check_interval_minutes, in the background
+#   mt5 strategy list      your strategies: status, symbols, timeframe, version
+#   mt5 strategy show <id>
+#   mt5 strategy activate <id>   also: pause <id>, retire <id> (an active one finishes its trades)
+#
+#   mt5 autotrade once     one unattended check now, of every active Claude strategy
+#   mt5 autotrade install  keep checking after each candle close of your strategies, in the background
 #   mt5 autotrade uninstall
 #   mt5 stop               EMERGENCY STOP: no new orders and no more checks, until "mt5 resume"
 #   mt5 resume
@@ -59,6 +63,7 @@ case "$cmd" in
   login)     remember; exec bash "$ROOT/setup/login-mt5.sh" "$@" ;;
   start)     exec bash "$ROOT/setup/start-mt5.sh" "$@" ;;
   autotrade) remember; exec bash "$ROOT/scripts/autotrade.sh" "$@" ;;
+  strategy|strategies) exec python3 -I "$ROOT/scripts/strategies.py" "$@" ;;
   stop|resume|status|summary|screen) exec bash "$ROOT/scripts/autotrade.sh" "$cmd" "$@" ;;
   link)      link "$@" ;;
   where)     echo "$ROOT" ;;
