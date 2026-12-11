@@ -29,7 +29,7 @@ import library  # the strategy library, next to this file
 import robots   # compiling and backtesting robot strategies
 
 SERVER_NAME = "mt5"
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.5.0"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 ENVIRONMENTS = {0: "demo", 1: "contest", 2: "live"}
@@ -1176,8 +1176,24 @@ def save_strategy(args):
 def set_strategy_status(args):
     settings = Settings()
     not_in_unattended_run(settings, "Changing a strategy's status")
+    before = library_call(library.get, settings.library, args.get("id"))
+    robot = before["executor"] == "robot"
+    terminal = None
+    if robot:
+        lib = mt5()
+        terminal = lib.terminal_info()
+        if args.get("status") == "active" and library.robot_tested(before):
+            compiled_with = before["robot"].get("limits")
+            if compiled_with != robots.limits_of(before, settings):
+                raise ToolError("LIMITS_CHANGED", f"The plugin's settings or the strategy's limits changed since robot version {before['robot']['version']} was compiled, and a robot keeps the limits it was compiled with. Compile it again (compile_robot, same code) and backtest it, then activate it.")
     meta, note = library_call(library.set_status, settings.library, args.get("id"), args.get("status"))
     out = {"strategy": meta, "note": note}
+    if robot:
+        if meta["status"] == "active":
+            library_call(robots.put_live, terminal, meta)
+        elif meta["status"] == "finishing":
+            library_call(robots.set_finishing, terminal, meta["id"], True)
+        out["note"] += " MT5 restarts by itself with the change within a minute if the runner is installed (mt5 autotrade install); otherwise run: mt5 robots apply (MT5 restarts, about 2 minutes; positions stay at the broker)."
     if meta["status"] == "finishing":
         try:
             lib = mt5()
@@ -1205,7 +1221,7 @@ def compile_robot(args):
     library_call(robots.check_code, code)
     meta, version, _ = library_call(library.save_robot_code, settings.library, args.get("id"), code)
     result = library_call(robots.compile_robot, terminal, meta, code, settings)
-    meta = library_call(library.mark_compiled, settings.library, meta["id"], version, result["ok"], len(result["warnings"]))
+    meta = library_call(library.mark_compiled, settings.library, meta["id"], version, result["ok"], len(result["warnings"]), robots.limits_of(meta, settings))
     note = (f"Compiled: robot version {version} of {meta['id']}. Next: backtest_robot." if result["ok"]
             else f"Not compiled: fix the errors (line numbers are those of your code) and call compile_robot again. Robot version {version} is kept, but not usable.")
     return {"strategy": meta["id"], "robot_version": version, "ok": result["ok"], "errors": result["errors"], "warnings": result["warnings"], "status": meta["status"], "note": note}

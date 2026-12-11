@@ -10,6 +10,9 @@
 #   mt5 strategy show <id>
 #   mt5 strategy activate <id>   also: pause <id>, retire <id> (an active one finishes its trades)
 #
+#   mt5 robots             your active robots (Expert Advisors), and whether MT5 runs them
+#   mt5 robots apply       restart MT5 with exactly the active robots (the runner does it by itself)
+#
 #   mt5 autotrade once     one unattended check now, of every active Claude strategy
 #   mt5 autotrade install  keep checking after each candle close of your strategies, in the background
 #   mt5 autotrade uninstall
@@ -64,6 +67,7 @@ case "$cmd" in
   start)     exec bash "$ROOT/setup/start-mt5.sh" "$@" ;;
   autotrade) remember; exec bash "$ROOT/scripts/autotrade.sh" "$@" ;;
   strategy|strategies) exec python3 -I "$ROOT/scripts/strategies.py" "$@" ;;
+  robots|robot) remember; exec python3 -I "$ROOT/scripts/robots.py" "$@" ;;
   stop|resume|status|summary|screen) exec bash "$ROOT/scripts/autotrade.sh" "$cmd" "$@" ;;
   link)      link "$@" ;;
   where)     echo "$ROOT" ;;

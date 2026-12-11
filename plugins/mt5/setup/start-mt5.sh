@@ -8,6 +8,13 @@ export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all
 source "$(dirname "${BASH_SOURCE[0]}")/../scripts/display.sh"
 terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
 [ -n "$terminal" ] || { echo "MT5 is not installed yet: run \"mt5 install\" first."; exit 1; }
+# With no arguments, the plugin's start settings when there are any (scripts/robots.py writes them):
+# Algo Trading on and the robots' chart profile while robots are active, your own profile otherwise.
+if [ $# -eq 0 ] && [ -f "$(dirname "$terminal")/claude-start.ini" ]; then
+  start_ini="C:${terminal#"$WINEPREFIX/drive_c"}"
+  start_ini="${start_ini%/*}/claude-start.ini"
+  set -- "/config:${start_ini//\//\\}"
+fi
 mt5_display
 nohup wine "$terminal" "$@" >/dev/null 2>&1 &
 echo "MT5 is starting (screen $DISPLAY); it is ready in about a minute."

@@ -112,6 +112,11 @@ def header(meta, settings):
     return "\n".join(lines) + "\n"
 
 
+def limits_of(meta, settings):
+    """Only the #define lines of the header: what a robot's limits are, to compare later."""
+    return "\n".join(line for line in header(meta, settings).splitlines() if line.startswith("#define"))
+
+
 def paths(terminal):
     """Where MT5 is, from terminal_info(): (install folder, MQL5 folder, tester copy folder)."""
     install = terminal.path
@@ -308,3 +313,32 @@ def parse_day(raw, name):
         return datetime.date.fromisoformat(raw)
     except (TypeError, ValueError):
         raise RobotError("INVALID_REQUEST", f"{name} is a date like 2026-06-01.")
+
+
+# ---------------------------------------------------------------- live robots
+
+LIVE = "live"  # MQL5/Experts/ClaudeMT5/live/<id>.ex5: the version put to work, never overwritten by a compile
+
+
+def put_live(terminal, meta):
+    """Freeze the backtested .ex5 as the one MT5 runs, and clear its finishing flag."""
+    _, mql5, _ = paths(terminal)
+    work = os.path.join(mql5, "Experts", FOLDER, meta["id"] + ".ex5")
+    if not os.path.exists(work):
+        raise RobotError("NOT_COMPILED", f"Strategy {meta['id']}'s compiled robot is missing: compile_robot and backtest_robot again.")
+    live = os.path.join(mql5, "Experts", FOLDER, LIVE)
+    os.makedirs(live, exist_ok=True)
+    shutil.copyfile(work, os.path.join(live, meta["id"] + ".ex5"))
+    set_finishing(terminal, meta["id"], False)
+
+
+def set_finishing(terminal, sid, on):
+    """The flag the Guard reads in MT5's common folder: no new trades, manage the open ones."""
+    folder = os.path.join(terminal.commondata_path, "Files", FOLDER)
+    os.makedirs(folder, exist_ok=True)
+    flag = os.path.join(folder, sid + ".finishing")
+    if on:
+        with open(flag, "w") as f:
+            f.write("finishing\n")
+    elif os.path.exists(flag):
+        os.remove(flag)

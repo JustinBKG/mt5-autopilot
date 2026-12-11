@@ -62,4 +62,4 @@ Compare with earlier versions when there are any (`list_strategies` with `ids`: 
 
 The first backtest of the current robot makes the strategy **tested**. Changing the rules or the code makes it a draft again, until it is compiled and backtested again.
 
-Putting robots to work in MT5 comes in the next version of the plugin: say so if they ask. Never activate a strategy, change settings or trade from this command.
+To put it to work, the user activates it (in `/mt5:strategies`, or `mt5 strategy activate <id>`). MT5 restarts by itself with the change within a minute when the runner is installed (`mt5 autotrade install`); otherwise the user runs `mt5 robots apply` in a terminal (about 2 minutes; positions stay at the broker meanwhile). `mt5 robots` shows whether MT5 runs them. It then trades inside MT5 by itself, with no Claude usage, while `unattended_trading` is on; `mt5 stop` stops it from opening trades. Never activate a strategy, change settings or trade from this command.

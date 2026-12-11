@@ -130,7 +130,18 @@ Every robot trades only through the plugin's **Guard** (`server/robot/Guard.mqh`
 with your limits: its strategy's symbols and magic number, `max_volume`, a stop loss, open
 positions, trades a day, the daily loss limit, risk per trade, live accounts, and the emergency
 stop (`mt5 stop` also stops robots). The plugin refuses to compile code that sends orders any other
-way, loads DLLs or uses the network. Putting robots to work in MT5 comes in the next version.
+way, loads DLLs or uses the network.
+
+**Putting a robot to work:** once tested, activate it (`/mt5:strategies` or `mt5 strategy activate <id>`).
+The exact version you backtested is frozen and run: a later compile never replaces a running robot.
+MT5 restarts with the plugin's chart profile `ClaudeRobots`, one chart per active robot, and Algo
+Trading on: the runner does it by itself within a minute, or run `mt5 robots apply` (about 2 minutes;
+positions stay at the broker). Several robots run at once, on different symbols. `mt5 robots` shows
+whether each is loaded and what it did today. Pausing lets a robot finish its open trades, then it
+leaves MT5 at the next restart; with no robot left, MT5 opens your own profile again. Robots keep
+the limits they were compiled with: after changing the plugin's limits, compile and backtest again
+before activating (the plugin refuses otherwise). While robots run, MT5 shows the `ClaudeRobots`
+profile, not your own charts.
 
 ### Several strategies
 
@@ -140,7 +151,7 @@ Your strategies live in `~/.mt5-autotrade/strategies/`, one folder each (`mt5 st
 |---|---|
 | **Status** | `draft` (written, not trading) → `active` → `paused` or `retired`. Only active strategies open trades |
 | **One per symbol** | Several strategies can be active at once, on different symbols. Two on the same symbol is refused |
-| **Executor** | `claude` (checked after each of its candle closes) or `robot` (an Expert Advisor: written, compiled and backtested now; trading with it comes next) |
+| **Executor** | `claude` (checked after each of its candle closes) or `robot` (an Expert Advisor inside MT5: no Claude usage once written; `/mt5:robot`) |
 | **Its own limits** | `max_positions`, `max_trades_per_day`, `risk_percent` per trade, inside the account-wide settings above |
 | **Versions** | Changing the rules makes a new version and keeps the old ones |
 | **Its own trades** | Each strategy manages only its own trades, never yours or another strategy's. Results per strategy in `/mt5:report` |
@@ -186,6 +197,7 @@ Know before turning it on:
 | `mt5 screen` | Look at MT5's screen on a VPS, over VNC through an SSH tunnel |
 | `mt5 strategy list` / `show <id>` | Your strategies / one with its rules |
 | `mt5 strategy activate` / `pause` / `retire <id>` | Change a strategy's status (an active one finishes its trades first) |
+| `mt5 robots` / `mt5 robots apply` | Your active robots and whether MT5 runs them / restart MT5 with exactly them |
 | `mt5 autotrade once` / `install` / `uninstall` | One check now / keep checking / stop the service |
 | `mt5 stop` / `mt5 resume` | Emergency stop / undo it |
 | `mt5 status` / `mt5 summary [days]` | Settings, service, MT5 and the log / what the runner did |
@@ -238,11 +250,11 @@ claude --plugin-dir ./plugins/mt5          # try without installing
 
 - **0.3**: unattended trading by a written strategy, daily loss and open-position limits, emergency
   stop, `/mt5:report`, `/mt5:strategy`, the `mt5` command, PC and VPS (Xvfb), login without clicking.
-- **0.4** (this version): exact indicators; a strategy library: several strategies at once (one per
+- **0.4**: exact indicators; a strategy library: several strategies at once (one per
   symbol), versions, their own limits, switching that lets open trades finish, results per strategy.
-- **0.5** (in progress): robot strategies. Done: `/mt5:robot` writes an Expert Advisor from your
-  strategy, the plugin compiles it and backtests it in MT5's Strategy Tester. Next: it trades inside
-  MT5 with no Claude usage, several robots at once.
+- **0.5** (this version): robot strategies: `/mt5:robot` writes an Expert Advisor from your
+  strategy, the plugin compiles and backtests it, and tested robots trade inside MT5 with no Claude
+  usage, several at once.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.

@@ -213,8 +213,8 @@ def set_status(base, sid, status):
         raise LibraryError("INVALID_REQUEST", "status is active, paused or retired.")
     current = meta["status"]
     if status == "active":
-        if meta["executor"] == "robot":
-            raise LibraryError("ROBOT_NOT_AVAILABLE", "Robot strategies can be written, compiled and backtested (/mt5:robot); putting them to work in MT5 comes in the next version.")
+        if meta["executor"] == "robot" and not robot_tested(meta):
+            raise LibraryError("ROBOT_NOT_TESTED", f"Strategy {sid}'s robot must be compiled for its current rules and backtested before it trades: /mt5:robot {sid}.")
         if not meta["symbols"]:
             raise LibraryError("INVALID_REQUEST", "Set the strategy's symbols before activating it.")
         if not text_of(base, sid).strip():
@@ -223,7 +223,11 @@ def set_status(base, sid, status):
         meta["status"] = "active"
         meta.pop("then", None)
         meta["activated"] = _now()
-        note = f"{sid} is active: it trades {', '.join(meta['symbols'])} on {meta['timeframe']} at each check while unattended trading is on."
+        if meta["executor"] == "robot":
+            meta["live"] = {"robot_version": meta["robot"]["version"], "since": _now()}
+            note = f"{sid} is active: its robot (version {meta['robot']['version']}, the one backtested) trades {', '.join(meta['symbols'])} inside MT5 once MT5 restarts with it, while unattended trading is on."
+        else:
+            note = f"{sid} is active: it trades {', '.join(meta['symbols'])} on {meta['timeframe']} at each check while unattended trading is on."
     elif current in ("active", "finishing"):
         meta["status"] = "finishing"
         meta["then"] = status
@@ -312,10 +316,11 @@ def robot_code(base, sid, version=None):
         return None
 
 
-def mark_compiled(base, sid, version, ok, warnings=0):
+def mark_compiled(base, sid, version, ok, warnings=0, limits=None):
+    """limits: the header of limits it was compiled with, to notice settings changed since."""
     meta = get(base, sid)
     if meta.get("robot", {}).get("version") == version:
-        meta["robot"].update(compiled=_now() if ok else None, ok=ok, warnings=warnings)
+        meta["robot"].update(compiled=_now() if ok else None, ok=ok, warnings=warnings, limits=limits)
         _save_meta(base, meta)
     return meta
 
@@ -324,6 +329,11 @@ def robot_ready(meta):
     """The robot's latest code compiled, and for the current rules."""
     robot = meta.get("robot") or {}
     return bool(robot.get("compiled")) and robot.get("rules_version") == meta["version"]
+
+
+def robot_tested(meta):
+    """Its current robot compiled for the current rules, and backtested."""
+    return robot_ready(meta) and meta["robot"].get("tested") is True
 
 
 def record_backtest(base, sid, result):
@@ -335,6 +345,8 @@ def record_backtest(base, sid, result):
     result = dict(result, rules_version=meta["version"], robot_version=(meta.get("robot") or {}).get("version"), run=_now())
     _write(os.path.join(folder, f"{stamp}-r{result['robot_version']}.json"), json.dumps(result, indent=2, ensure_ascii=False) + "\n")
     meta["last_backtest"] = {k: result.get(k) for k in ("run", "robot_version", "rules_version", "symbol", "timeframe", "from", "to", "summary")}
+    if robot_ready(meta):
+        meta["robot"]["tested"] = True
     if robot_ready(meta) and meta["status"] == "draft":
         meta["status"] = "tested"
     _save_meta(base, meta)
@@ -353,3 +365,8 @@ def backtests(base, sid):
                     continue
                 out.append({k: data.get(k) for k in ("run", "robot_version", "rules_version", "symbol", "timeframe", "from", "to", "model", "deposit", "summary")})
     return out
+
+
+def working_robots(base):
+    """Robot strategies that run inside MT5 now: active or finishing, with the version put live."""
+    return [m for m in load_all(base) if m["executor"] == "robot" and m["status"] in ("active", "finishing") and m.get("live")]

@@ -596,7 +596,7 @@ class Library(unittest.TestCase):
         self.new("robot-1", executor="robot")
         with self.assertRaises(library.LibraryError) as err:
             library.set_status(self.base, "robot-1", "active")
-        self.assertEqual(err.exception.code, "ROBOT_NOT_AVAILABLE")
+        self.assertEqual(err.exception.code, "ROBOT_NOT_TESTED")
         with self.assertRaises(library.LibraryError):
             library.set_status(self.base, "s1", "finishing")
         library.set_status(self.base, "s1", "active")
@@ -756,6 +756,7 @@ class Robots(unittest.TestCase):
         self.base = str(root / "lib")
         self.main = root / "MetaTrader 5"
         self.tester = root / "MetaTrader 5 Tester"
+        self.common = root / "Common"
         (self.main / "Config").mkdir(parents=True)
         (self.main / "Config" / "accounts.dat").write_text("x")
         self.tester.mkdir()
@@ -766,9 +767,10 @@ class Robots(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_calls(self, steps, **settings):
-        env = dict(MT5_AUTOTRADE_DIR=self.base, FAKE_MT5_FOLDER=str(self.main), MT5_ROBOT_EXEC=str(FAKE / "mt5_exec.py"), **settings)
-        return calls(steps, settings=env)
+    def run_calls(self, steps, state="", **settings):
+        env = dict(MT5_AUTOTRADE_DIR=self.base, FAKE_MT5_FOLDER=str(self.main), FAKE_MT5_COMMON=str(self.common),
+                   MT5_ROBOT_EXEC=str(FAKE / "mt5_exec.py"), **settings)
+        return calls(steps, state=state, settings=env)
 
     def compile(self, code=ROBOT, sid="ema-robot"):
         return self.run_calls([("compile_robot", {"id": sid, "code": code})])[0]
@@ -847,11 +849,120 @@ class Robots(unittest.TestCase):
         text, _ = self.run_calls([("backtest_robot", {"id": "ema-robot"})])[0]
         self.assertTrue(text.startswith("TESTER_NOT_READY"), text)
 
+    def build(self):
+        self.run_calls([("compile_robot", {"id": "ema-robot", "code": ROBOT}), ("backtest_robot", {"id": "ema-robot"})])
+
+    def test_activation_needs_a_backtest(self):
+        text, _ = self.run_calls([("set_strategy_status", {"id": "ema-robot", "status": "active"})])[0]
+        self.assertTrue(text.startswith("ROBOT_NOT_TESTED"), text)
+        self.compile()
+        text, _ = self.run_calls([("set_strategy_status", {"id": "ema-robot", "status": "active"})])[0]
+        self.assertTrue(text.startswith("ROBOT_NOT_TESTED"), "compiled is not enough")
+
+    def test_activate_puts_the_tested_version_live(self):
+        self.build()
+        live = self.main / "MQL5" / "Experts" / "ClaudeMT5" / "live" / "ema-robot.ex5"
+        flag = self.common / "Files" / "ClaudeMT5" / "ema-robot.finishing"
+        data, err = self.run_calls([("set_strategy_status", {"id": "ema-robot", "status": "active"})])[0]
+        self.assertFalse(err, data)
+        self.assertEqual((data["strategy"]["status"], data["strategy"]["live"]["robot_version"]), ("active", 1))
+        self.assertTrue(live.exists())
+        self.assertIn("mt5 robots apply", data["note"])
+        # a new compile does not touch the live robot, and it is not tested
+        live.write_bytes(b"TESTED")
+        self.compile(ROBOT + "\n// v2")
+        self.assertEqual(live.read_bytes(), b"TESTED")
+        self.assertFalse(library.robot_tested(library.get(self.base, "ema-robot")))
+        # pausing: the Guard's finishing flag, with no restart
+        data, _ = self.run_calls([("set_strategy_status", {"id": "ema-robot", "status": "paused"})], state="strategy_trades")[0]
+        self.assertEqual(data["strategy"]["status"], "finishing")
+        self.assertTrue(flag.exists())
+        self.assertEqual([m["id"] for m in library.working_robots(self.base)], ["ema-robot"], "still runs while finishing")
+
+    def test_changed_limits_need_a_new_compile(self):
+        self.build()
+        text, _ = self.run_calls([("set_strategy_status", {"id": "ema-robot", "status": "active"})], MT5_MAX_VOLUME="0.5")[0]
+        self.assertTrue(text.startswith("LIMITS_CHANGED"), text)
+        library.save(self.base, "ema-robot", limits={"max_positions": 2})
+        text, _ = self.run_calls([("set_strategy_status", {"id": "ema-robot", "status": "active"})])[0]
+        self.assertTrue(text.startswith("LIMITS_CHANGED"), text)
+
     def test_not_in_unattended_runs(self):
         run = {"MT5_UNATTENDED_TRADING": "true", "MT5_AUTONOMOUS_RUN": "1"}
         for step in [("compile_robot", {"id": "ema-robot", "code": ROBOT}), ("backtest_robot", {"id": "ema-robot"})]:
             text, _ = self.run_calls([step], **run)[0]
             self.assertTrue(text.startswith("NOT_IN_UNATTENDED_RUN"), text)
+
+
+ROBOTS_CLI = ROOT / "plugins" / "mt5" / "scripts" / "robots.py"
+
+
+class RobotProfile(unittest.TestCase):
+    """scripts/robots.py: the chart profile and start settings MT5 is started with."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.prefix = root / "prefix"
+        self.mt5 = self.prefix / "drive_c" / "Program Files" / "MetaTrader 5"
+        (self.mt5 / "Config").mkdir(parents=True)
+        (self.mt5 / "terminal64.exe").write_text("")
+        (self.prefix / "drive_c" / "Program Files" / "MetaTrader 5 Tester").mkdir()
+        (self.prefix / "drive_c" / "Program Files" / "MetaTrader 5 Tester" / "terminal64.exe").write_text("")
+        (self.mt5 / "Config" / "common.ini").write_text("[Charts]\r\nProfileLast=Euro\r\n", encoding="utf-16")
+        self.base = root / "lib"
+        self.claude = root / "claude"
+        self.claude.mkdir()
+        self.env = dict(os.environ, MT5_WINEPREFIX=str(self.prefix), MT5_AUTOTRADE_DIR=str(self.base), CLAUDE_CONFIG_DIR=str(self.claude))
+        library.save(str(self.base), "gold-robot", text="r", executor="robot", symbols=["XAUUSD", "XAGUSD"], timeframe="H4")
+        meta = library.get(str(self.base), "gold-robot")
+        meta.update(status="active", live={"robot_version": 3, "since": "x"})
+        (self.base / "strategies" / "gold-robot" / "strategy.json").write_text(json.dumps(meta))
+        live = self.mt5 / "MQL5" / "Experts" / "ClaudeMT5" / "live"
+        live.mkdir(parents=True)
+        (live / "gold-robot.ex5").write_text("x")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def settings(self, **options):
+        (self.claude / "settings.json").write_text(json.dumps({"pluginConfigs": {"mt5@x": {"options": options}}}))
+
+    def run_py(self, code):
+        load = f"import importlib.util as u; s = u.spec_from_file_location('robots_cli', {str(ROBOTS_CLI)!r}); m = u.module_from_spec(s); s.loader.exec_module(m); globals().update(vars(m))"
+        out = subprocess.run([sys.executable, "-c", f"{load}\n{code}"],
+                             capture_output=True, text=True, env=self.env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def test_files_for_working_robots(self):
+        self.settings(allow_trading=True, unattended_trading=True)
+        out = self.run_py("f = mt5_folder(); r, why = wanted(f); write_files(f, r); print(signature(r), why, f)")
+        self.assertIn("gold-robot:v3 None", out)
+        self.assertNotIn("Tester", out)
+        chart = (self.mt5 / "MQL5" / "Profiles" / "Charts" / "ClaudeRobots" / "chart01.chr").read_text(encoding="utf-16")
+        for line in ["symbol=XAUUSD", "period_type=1", "period_size=4", "name=gold-robot", "path=Experts\\ClaudeMT5\\live\\gold-robot.ex5", "expertmode=1"]:
+            self.assertIn(line, chart)
+        start = (self.mt5 / "claude-start.ini").read_text()
+        self.assertIn("Enabled=1", start)
+        self.assertIn("ProfileLast=ClaudeRobots", start)
+        self.assertEqual((self.base / "user-profile").read_text(), "Euro")
+
+    def test_no_robots_without_both_settings(self):
+        self.settings(allow_trading=True)
+        out = self.run_py("f = mt5_folder(); r, why = wanted(f); write_files(f, r); print(signature(r), '|', why)")
+        self.assertIn("none | allow_trading and unattended_trading", out)
+        self.assertFalse((self.mt5 / "MQL5" / "Profiles" / "Charts" / "ClaudeRobots" / "chart01.chr").exists())
+        start = (self.mt5 / "claude-start.ini").read_text()
+        self.assertIn("ProfileLast=Euro", start, "the user's own profile comes back")
+        self.assertNotIn("Enabled=1", start)
+
+    def test_status_text(self):
+        self.settings(allow_trading=True, unattended_trading=True)
+        out = subprocess.run([sys.executable, str(ROBOTS_CLI)], capture_output=True, text=True, env=self.env, timeout=30).stdout
+        self.assertIn("gold-robot", out)
+        self.assertIn("not loaded", out)
+        self.assertIn("mt5 robots apply", out)
 
 
 HOOK = ROOT / "plugins" / "mt5" / "scripts" / "confirm_trade.py"

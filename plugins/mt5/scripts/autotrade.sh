@@ -58,6 +58,7 @@ EOF
 on() { case "${1,,}" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac; }
 
 STRATEGIES=(python3 -I "$PLUGIN_ROOT/scripts/strategies.py")
+ROBOTS=(python3 -I "$PLUGIN_ROOT/scripts/robots.py")
 
 mode_line() {
   if ! on "$(setting unattended_trading false)"; then
@@ -122,7 +123,7 @@ not_ready() {
   if [ -e "$STOP" ]; then echo "the emergency stop is on. Fix: mt5 resume"; return; fi
   on "$(setting allow_trading false)" || { echo "allow_trading is off. Fix: in Claude Code, /plugin -> mt5 -> configure -> allow_trading on"; return; }
   on "$(setting unattended_trading false)" || { echo "unattended_trading is off. Fix: in Claude Code, /plugin -> mt5 -> configure -> unattended_trading on"; return; }
-  "${STRATEGIES[@]}" active || { echo "no Claude strategy is active. Fix: /mt5:strategy in Claude Code writes one, then mt5 strategy activate <id> (mt5 strategy list shows them)"; return; }
+  "${STRATEGIES[@]}" active || { echo "no Claude strategy is active (robots run anyway: mt5 robots). Fix: /mt5:strategy in Claude Code writes one, then mt5 strategy activate <id> (mt5 strategy list shows them)"; return; }
   command -v claude >/dev/null || { echo "the claude command is not found. Fix: install Claude Code (https://claude.com/claude-code) and log in once by running claude"; return; }
 }
 
@@ -196,6 +197,8 @@ case "${1:-}" in
     # count from their next candle close, without restarting anything.
     target="" due="" idle=""
     while true; do
+      # Robots activated or paused since: restart MT5 with exactly the active ones.
+      out="$("${ROBOTS[@]}" apply --if-changed 2>&1)" && [ -n "$out" ] && log "$out"
       now="$(date +%s)"
       if [ -n "$target" ] && (( now >= target )); then
         check "" "$due" || true
@@ -224,6 +227,7 @@ case "${1:-}" in
     mkdir -p "$(dirname "$ROBOT_STOP")" 2>/dev/null && touch "$ROBOT_STOP"
     log "EMERGENCY STOP on: no new orders and no checks until 'mt5 resume'."
     cat <<'STOPPED'
+Robots in MT5 open nothing new either; they still manage their open trades.
 Open positions are NOT closed: they keep their stop loss and take profit at the broker.
 To close them: ask Claude in Claude Code ("close all my positions"), or close them in MT5.
 To undo the stop: mt5 resume
@@ -286,7 +290,9 @@ NEXT
       printf '%-24s %s\n' "$s" "$(setting "$s" '(default)')"
     done
     echo "--- strategies:"
-    "${STRATEGIES[@]}" list | grep -v '^One active\|^$' 
+    "${STRATEGIES[@]}" list | grep -v '^One active\|^$'
+    echo "--- robots:"
+    "${ROBOTS[@]}" | sed 's/^/  /' 
     printf '%-24s %s\n' "emergency stop" "$( [ -e "$STOP" ] && echo 'ON (mt5 resume)' || echo off)"
     printf '%-24s %s\n' service "$(systemctl --user is-active "$SERVICE" 2>/dev/null || true)"
     printf '%-24s %s\n' MT5 "$(mt5_running && echo running || echo 'not running')"
