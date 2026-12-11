@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "mt5": {
+      "type": "stdio",
+      "command": "bash",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/run-server.sh"
+      ],
+      "env": {
+        "MT5_ALLOW_TRADING": "${user_config.allow_trading}",
+        "MT5_ALLOW_LIVE": "${user_config.allow_live}",
+        "MT5_MAX_VOLUME": "${user_config.max_volume}",
+        "MT5_MAX_ORDERS_PER_DAY": "${user_config.max_orders_per_day}",
+        "MT5_ALLOWED_SYMBOLS": "${user_config.allowed_symbols}",
+        "MT5_REQUIRE_STOP_LOSS": "${user_config.require_stop_loss}",
+        "MT5_MAX_DAILY_LOSS_PERCENT": "${user_config.max_daily_loss_percent}",
+        "MT5_MAX_OPEN_POSITIONS": "${user_config.max_open_positions}",
+        "MT5_AUTONOMOUS_MODE": "${user_config.autonomous_mode}",
+        "MT5_STRATEGY": "${user_config.strategy}",
+        "MT5_CHECK_INTERVAL_MINUTES": "${user_config.check_interval_minutes}"
+      }
+    }
+  }
+}

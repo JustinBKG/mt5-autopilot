@@ -1,0 +1,14 @@
+{
+  "name": "mt5-local",
+  "owner": { "name": "Justin BONKOUNGOU" },
+  "description": "A private marketplace for the mt5 plugin: MetaTrader 5 in Claude Code, from your own terminal, with no third-party service.",
+  "plugins": [
+    {
+      "name": "mt5",
+      "source": "./plugins/mt5",
+      "description": "Read your MetaTrader 5 account, positions, prices and history in Claude Code and trade it within limits you set: each trade confirmed, or unattended by your written strategy if you turn that on.",
+      "category": "trading",
+      "tags": ["mt5", "metatrader", "trading", "mcp"]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Starts the MT5 MCP server under Windows Python inside Wine, speaking MCP on stdin/stdout.
+# Claude Code runs this (see .mcp.json). Nothing here listens on the network.
+#
+#   MT5_WINEPREFIX  the Wine prefix holding MT5 and Python (default: ~/.mt5)
+#   MT5_PYTHON      Windows path of python.exe (default: C:\Python312\python.exe, else the newest one found)
+#   MT5_TERMINAL_PATH  Windows path of terminal64.exe (default: the one found in the prefix)
+#   MT5_AUTOTRADE_DIR  folder of the unattended runner, holding the STOP file (default: ~/.mt5-autotrade)
+set -euo pipefail
+
+export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}"
+export WINEDEBUG=-all
+
+fail() { echo "mt5 plugin: $*" >&2; exit 1; }
+
+command -v wine >/dev/null || fail "Wine is not installed. Run /mt5:setup for the steps."
+[ -d "$WINEPREFIX/drive_c" ] || fail "No Wine prefix at $WINEPREFIX. Run plugins/mt5/setup/install-ubuntu.sh first."
+
+if [ -n "${MT5_PYTHON:-}" ]; then
+  python="$MT5_PYTHON"
+elif [ -f "$WINEPREFIX/drive_c/Python312/python.exe" ]; then
+  python='C:\Python312\python.exe'
+else
+  found="$(find "$WINEPREFIX/drive_c" -maxdepth 7 -ipath '*python3*/python.exe' 2>/dev/null | sort | tail -n 1)"
+  [ -n "$found" ] || fail "No Windows Python in $WINEPREFIX. Run plugins/mt5/setup/install-ubuntu.sh first."
+  python="C:${found#"$WINEPREFIX/drive_c"}"
+  python="${python//\//\\}"
+fi
+
+# Under Wine the MetaTrader5 package cannot find the terminal by itself (error -10003, "not found"):
+# give it the path of the terminal installed in this prefix.
+if [ -z "${MT5_TERMINAL_PATH:-}" ]; then
+  terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe 2>/dev/null | head -n 1)"
+  if [ -n "$terminal" ]; then
+    terminal="C:${terminal#"$WINEPREFIX/drive_c"}"
+    export MT5_TERMINAL_PATH="${terminal//\//\\}"
+  fi
+fi
+
+# The stop file: while it exists the server opens nothing new (see scripts/autotrade.sh stop).
+# Wine shows the Linux file system as drive Z:.
+stop_file="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}/STOP"
+# Wine does not pass the Linux HOME on: the server needs it for a strategy path such as ~/strategy.md.
+export MT5_LINUX_HOME="$HOME"
+export MT5_STOP_FILE="Z:${stop_file//\//\\}"
+
+server="$(realpath "$(dirname "${BASH_SOURCE[0]}")/../server/mt5_server.py")"
+# Wine's Python cannot start when a standard stream is a regular file (WinError 6, "Invalid handle"),
+# so stderr always goes through a pipe. Claude Code already gives stdin and stdout as pipes.
+exec wine "$python" -u "Z:${server//\//\\}" 2> >(cat >&2)

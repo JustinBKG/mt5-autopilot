@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# mt5: one short command for everything the mt5 Claude Code plugin does outside Claude.
+#
+#   mt5 install            install Wine, MT5, Windows Python and the MetaTrader5 package (once)
+#   mt5 login              log MT5 in to your trade account; no clicking, works without a screen
+#   mt5 start              open MT5 (on your desktop, or a virtual screen on a VPS)
+#   mt5 screen             look at MT5's screen over VNC (for a VPS)
+#
+#   mt5 autotrade once     one unattended check now, by your strategy
+#   mt5 autotrade install  keep checking every check_interval_minutes, in the background
+#   mt5 autotrade uninstall
+#   mt5 stop               EMERGENCY STOP: no new orders and no more checks, until "mt5 resume"
+#   mt5 resume
+#   mt5 status             settings, service, MT5 and today's log
+#   mt5 summary [days]     what the runner did (Claude's /mt5:report uses it)
+#
+#   mt5 link               put the "mt5" command in ~/.local/bin (the plugin's /mt5:setup does it)
+#   mt5 where              the plugin's folder
+#
+# Your broker password is typed only into "mt5 login", never into a Claude chat.
+set -uo pipefail
+
+ROOT="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
+DIR="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}"
+BIN="$HOME/.local/bin/mt5"
+
+# Remember where the plugin is now: Claude Code keeps each plugin version in its own folder,
+# so the launcher in ~/.local/bin (and the background service) follow updates through this file.
+remember() { mkdir -p "$DIR" && printf '%s\n' "$ROOT" >"$DIR/plugin-root"; }
+
+link() {
+  remember
+  [ "${1:-}" = "--quiet" ] && return 0
+  mkdir -p "$(dirname "$BIN")"
+  cat >"$BIN" <<'LAUNCHER'
+#!/usr/bin/env bash
+# The "mt5" command of the mt5 Claude Code plugin, written by "mt5 link". It runs the plugin's
+# scripts/mt5 from wherever Claude Code keeps the plugin now (it moves with each update).
+dir="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}"
+root="$(cat "$dir/plugin-root" 2>/dev/null)"
+if [ ! -x "$root/scripts/mt5" ]; then
+  root="$(find "$HOME/.claude/plugins" -path '*/mt5/*' -name mt5 -path '*/scripts/*' -type f 2>/dev/null \
+    | sed 's#/scripts/mt5$##' | sort -V | tail -n 1)"
+fi
+[ -x "$root/scripts/mt5" ] || { echo "mt5: the plugin was not found. In Claude Code: /plugin install mt5, then /mt5:setup." >&2; exit 1; }
+exec "$root/scripts/mt5" "$@"
+LAUNCHER
+  chmod +x "$BIN"
+  echo "The mt5 command is ready: $BIN"
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) echo "Open a new terminal (or log out and in) so that 'mt5' is found. Until then: $BIN" ;;
+  esac
+}
+
+cmd="${1:-help}"; shift 2>/dev/null || true
+case "$cmd" in
+  install)   remember; exec bash "$ROOT/setup/install-ubuntu.sh" "$@" ;;
+  login)     remember; exec bash "$ROOT/setup/login-mt5.sh" "$@" ;;
+  start)     exec bash "$ROOT/setup/start-mt5.sh" "$@" ;;
+  autotrade) remember; exec bash "$ROOT/scripts/autotrade.sh" "$@" ;;
+  stop|resume|status|summary|screen) exec bash "$ROOT/scripts/autotrade.sh" "$cmd" "$@" ;;
+  link)      link "$@" ;;
+  where)     echo "$ROOT" ;;
+  help|-h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}" ;;
+  *) echo "mt5: unknown command '$cmd'. 'mt5 help' lists them." >&2; exit 2 ;;
+esac
