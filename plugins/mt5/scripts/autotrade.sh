@@ -112,6 +112,9 @@ sleep_until() {
   while now="$(date +%s)"; (( now < $1 )); do sleep $(( $1 - now < 60 ? $1 - now : 60 )); done
 }
 
+# Robots (Expert Advisors) see the emergency stop as a file in MT5's common folder.
+ROBOT_STOP="${MT5_WINEPREFIX:-$HOME/.mt5}/drive_c/users/$USER/AppData/Roaming/MetaQuotes/Terminal/Common/Files/ClaudeMT5/STOP"
+
 mt5_running() { pgrep -f 'MetaTrader 5.terminal64\.exe' >/dev/null; }
 
 # The first reason a check would not run now, with its fix; nothing when everything is ready.
@@ -218,6 +221,7 @@ case "${1:-}" in
   once) check show; after_once $? ;;
   stop)
     touch "$STOP"
+    mkdir -p "$(dirname "$ROBOT_STOP")" 2>/dev/null && touch "$ROBOT_STOP"
     log "EMERGENCY STOP on: no new orders and no checks until 'mt5 resume'."
     cat <<'STOPPED'
 Open positions are NOT closed: they keep their stop loss and take profit at the broker.
@@ -226,7 +230,7 @@ To undo the stop: mt5 resume
 STOPPED
     ;;
   resume)
-    rm -f "$STOP"
+    rm -f "$STOP" "$ROBOT_STOP"
     log "Emergency stop removed."
     echo "Checks start again at the next interval (or now: mt5 autotrade once)."
     ;;

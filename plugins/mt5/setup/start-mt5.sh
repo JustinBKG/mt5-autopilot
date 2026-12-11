@@ -6,7 +6,7 @@ set -euo pipefail
 export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all
 # shellcheck source=../scripts/display.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../scripts/display.sh"
-terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe 2>/dev/null | head -n 1)"
+terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
 [ -n "$terminal" ] || { echo "MT5 is not installed yet: run \"mt5 install\" first."; exit 1; }
 mt5_display
 nohup wine "$terminal" "$@" >/dev/null 2>&1 &

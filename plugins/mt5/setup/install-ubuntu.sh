@@ -61,14 +61,14 @@ fi
 wine reg add 'HKEY_CURRENT_USER\Software\Wine' /v Version /d win10 /f >/dev/null
 
 step "MetaTrader 5"
-terminal="$(find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe 2>/dev/null | head -n 1)"
+terminal="$(find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
 if [ -z "$terminal" ]; then
   curl -fL --proto '=https' -o "$work/mt5setup.exe" "$MT5_URL"
   echo "The MetaTrader 5 installer runs now; MT5 may open when it finishes. You can close it."
   # The installer can exit non-zero even when it worked: check for terminal64.exe instead.
   wine "$work/mt5setup.exe" /auto || true
   wineserver -w || true
-  terminal="$(find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe 2>/dev/null | head -n 1)"
+  terminal="$(find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
 fi
 [ -n "$terminal" ] || { CURRENT="MetaTrader 5 (the installer finished but MT5 is not there)"; echo "MetaTrader 5 did not install. If it fails again: install WineHQ stable (https://wiki.winehq.org/Ubuntu), then run mt5 install again." >&2; failed; trap - ERR; exit 1; }
 echo "MT5: $terminal"

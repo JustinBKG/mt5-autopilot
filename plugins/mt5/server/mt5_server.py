@@ -26,6 +26,7 @@ import traceback
 from decimal import Decimal, InvalidOperation
 
 import library  # the strategy library, next to this file
+import robots   # compiling and backtesting robot strategies
 
 SERVER_NAME = "mt5"
 SERVER_VERSION = "0.4.0"
@@ -1142,6 +1143,10 @@ def list_strategies(args):
     if ids:
         items = [m for m in items if m["id"] in ids]
     for meta in items:
+        if include_text and meta.get("robot"):
+            meta["robot_code"] = library_call(library.robot_code, settings.library, meta["id"])
+        if ids and meta["executor"] == "robot":
+            meta["backtests"] = library_call(library.backtests, settings.library, meta["id"])
         meta["open_positions"] = counts["positions_by_magic"].get(meta["magic"], 0) if counts else None
         meta["open_orders"] = counts["orders_by_magic"].get(meta["magic"], 0) if counts else None
     return {
@@ -1187,6 +1192,55 @@ def set_strategy_status(args):
     if not settings.unattended_trading and meta["status"] == "active":
         out["note"] += " Unattended trading is off (the plugin's unattended_trading setting), so nothing runs until the user turns it on."
     return out
+
+
+def compile_robot(args):
+    settings = Settings()
+    not_in_unattended_run(settings, "Compiling a robot")
+    lib = mt5()
+    terminal = lib.terminal_info()
+    if terminal is None:
+        raise ToolError("MT5_NOT_CONNECTED", "MT5 did not say where it is installed.")
+    code = args.get("code")
+    library_call(robots.check_code, code)
+    meta, version, _ = library_call(library.save_robot_code, settings.library, args.get("id"), code)
+    result = library_call(robots.compile_robot, terminal, meta, code, settings)
+    meta = library_call(library.mark_compiled, settings.library, meta["id"], version, result["ok"], len(result["warnings"]))
+    note = (f"Compiled: robot version {version} of {meta['id']}. Next: backtest_robot." if result["ok"]
+            else f"Not compiled: fix the errors (line numbers are those of your code) and call compile_robot again. Robot version {version} is kept, but not usable.")
+    return {"strategy": meta["id"], "robot_version": version, "ok": result["ok"], "errors": result["errors"], "warnings": result["warnings"], "status": meta["status"], "note": note}
+
+
+def backtest_robot(args):
+    settings = Settings()
+    not_in_unattended_run(settings, "Backtesting a robot")
+    lib = mt5()
+    acc = account_or_fail(lib)
+    terminal = lib.terminal_info()
+    meta = library_call(library.get, settings.library, args.get("id"))
+    if meta["executor"] != "robot":
+        raise ToolError("NOT_A_ROBOT", f"Strategy {meta['id']} is executed by Claude: only robot strategies are backtested.")
+    if not library.robot_ready(meta):
+        raise ToolError("NOT_COMPILED", f"Strategy {meta['id']}'s robot is not compiled for its current rules (v{meta['version']}): compile_robot first.")
+    today = datetime.date.today()
+    end = library_call(robots.parse_day, args.get("to", today.isoformat()), "to")
+    start = library_call(robots.parse_day, args.get("from", (end - datetime.timedelta(days=180)).isoformat()), "from")
+    if not start < end <= today + datetime.timedelta(days=1) or (end - start).days > 3660:
+        raise ToolError("INVALID_REQUEST", "from must be before to, to not in the future, and at most 10 years apart.")
+    symbol = args.get("symbol") or meta["symbols"][0]
+    if symbol not in meta["symbols"]:
+        raise ToolError("SYMBOL_NOT_IN_STRATEGY", f"{symbol} is not one of the strategy's symbols ({', '.join(meta['symbols'])}).")
+    model = args.get("model", "ohlc_m1")
+    if model not in robots.MODELS:
+        raise ToolError("INVALID_REQUEST", f"model is one of {', '.join(robots.MODELS)}.")
+    deposit = args.get("deposit") or round(acc.balance) or 10000
+    if isinstance(deposit, bool) or not isinstance(deposit, (int, float)) or not 10 <= deposit <= 100000000:
+        raise ToolError("INVALID_REQUEST", "deposit is a number from 10 to 100000000.")
+    result = library_call(robots.backtest, terminal, acc, meta, symbol, start, end, model, int(deposit))
+    meta = library_call(library.record_backtest, settings.library, meta["id"], result)
+    result.update(strategy=meta["id"], status=meta["status"], robot_version=meta["robot"]["version"], rules_version=meta["version"],
+                  note="A backtest is the past, with the tester's assumptions (spread, fills): it does not predict results. Few trades say little. Compare versions with list_strategies (ids).")
+    return result
 
 
 def _schema(properties=None, required=()):
@@ -1272,6 +1326,18 @@ TOOLS = {
         "id": STRATEGY_ID,
         "status": {"type": "string", "enum": ["active", "paused", "retired"]},
     }, ["id", "status"])),
+    "compile_robot": (compile_robot, "Robot strategies: save a new version of the robot's MQL5 code (an Expert Advisor) and compile it with MetaEditor. The code trades ONLY through the Guard's Claude* functions (ClaudeBuy, ClaudeSell, ClaudeClose, ...; see /mt5:robot), which apply the plugin's limits; the plugin adds the limits and the Guard in front of it. Returns errors with line numbers of your code. Only when the user asked, in a chat.", _schema({
+        "id": STRATEGY_ID,
+        "code": {"type": "string", "maxLength": 200000, "description": "The whole MQL5 source of the robot, with OnInit, OnTick (and OnDeinit). No #include of the Guard or Trade: the plugin adds them."},
+    }, ["id", "code"])),
+    "backtest_robot": (backtest_robot, "Robot strategies: run the compiled robot in MT5's Strategy Tester (a separate copy of MT5, 30 seconds to a few minutes) and return the results: net profit, profit factor, drawdown, trades, win rate, what the Guard refused. The first backtest of the current robot makes the strategy tested. Only when the user asked, in a chat.", _schema({
+        "id": STRATEGY_ID,
+        "from": {"type": "string", "description": "First day, like 2026-06-01. Default: 180 days before to."},
+        "to": {"type": "string", "description": "Last day. Default: today."},
+        "symbol": {"type": "string", "description": "One of the strategy's symbols. Default: its first."},
+        "model": {"type": "string", "enum": list(robots.MODELS), "default": "ohlc_m1", "description": "ohlc_m1: fast, good for decisions on closed candles; real_ticks: slowest and most exact; open_prices: fastest, only for robots that act at candle opens."},
+        "deposit": {"type": "number", "description": "Starting balance, in the account currency. Default: the account's balance."},
+    }, ["id"])),
     "preview_order": (preview_order, "Check an order WITHOUT sending it: the price, margin, loss at the stop loss, profit at the take profit, free margin after, and anything that would block it (the strategy's limits included). Give kind and price for a pending order; leave them out for a market order. Call this before proposing a trade.", _schema(dict(ORDER_PROPS, strategy=STRATEGY_PROP), ["symbol", "side", "volume"])),
     "place_market_order": (place_market_order, "TRADES: open a position at market. The user must have confirmed this exact order. Refused unless the plugin's settings allow it.", _schema(dict(MARKET_PROPS, request_id=REQUEST_ID_PROP, strategy=STRATEGY_PROP), ["symbol", "side", "volume", "request_id"])),
     "place_pending_order": (place_pending_order, "TRADES: place a limit or stop order at a price. The user must have confirmed this exact order. Refused unless the plugin's settings allow it.", _schema(dict(ORDER_PROPS, request_id=REQUEST_ID_PROP, strategy=STRATEGY_PROP), ["symbol", "side", "volume", "kind", "price", "request_id"])),
@@ -1290,7 +1356,7 @@ TOOLS = {
 }
 TRADING_TOOLS = {"place_market_order", "place_pending_order", "close_position", "modify_position", "cancel_order"}
 TRADING = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
-LIBRARY_TOOLS = {"save_strategy", "set_strategy_status"}
+LIBRARY_TOOLS = {"save_strategy", "set_strategy_status", "compile_robot", "backtest_robot"}
 LIBRARY_WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 
 

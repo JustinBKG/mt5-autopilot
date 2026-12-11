@@ -40,11 +40,23 @@ fi
 # Under Wine the MetaTrader5 package cannot find the terminal by itself (error -10003, "not found"):
 # give it the path of the terminal installed in this prefix.
 if [ -z "${MT5_TERMINAL_PATH:-}" ]; then
-  terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe 2>/dev/null | head -n 1)"
+  terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
   if [ -n "$terminal" ]; then
     terminal="C:${terminal#"$WINEPREFIX/drive_c"}"
     export MT5_TERMINAL_PATH="${terminal//\//\\}"
   fi
+fi
+
+# The tester copy of MT5 next to it ("<MT5 folder> Tester"), where robots are backtested while MT5
+# keeps running (a running MT5 ignores a second start). Hard links: it takes almost no disk space,
+# and follows MT5's updates. Its own settings, logs and price history stay separate.
+linux_terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
+if [ -n "$linux_terminal" ]; then
+  main="$(dirname "$linux_terminal")"
+  copy="$main Tester"
+  mkdir -p "$copy" 2>/dev/null && for f in terminal64.exe metatester64.exe MetaEditor64.exe; do
+    [ -f "$main/$f" ] && ! [ "$main/$f" -ef "$copy/$f" ] && { ln -f "$main/$f" "$copy/$f" 2>/dev/null || cp -f "$main/$f" "$copy/$f"; }
+  done 2>/dev/null || true
 fi
 
 # The stop file: while it exists the server opens nothing new (see scripts/autotrade.sh stop).

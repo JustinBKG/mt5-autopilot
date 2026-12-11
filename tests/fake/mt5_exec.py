@@ -1,0 +1,49 @@
+"""Stands in for MetaEditor64.exe and the tester's terminal64.exe in tests (MT5_ROBOT_EXEC).
+
+    mt5_exec.py MetaEditor64.exe /compile:<source> /log:<log>
+        an error for each line containing "oops", else a .ex5; the log in UTF-16 like MetaEditor's
+    mt5_exec.py terminal64.exe /portable /config:<ini>
+        a report (UTF-16 HTML) as the tester writes it, and an agent log with one guard refusal
+"""
+import os
+import sys
+
+exe, args = sys.argv[1], sys.argv[2:]
+opts = {a.split(":", 1)[0]: a.split(":", 1)[1] for a in args if ":" in a}
+
+if exe == "MetaEditor64.exe":
+    source, log = opts["/compile"], opts["/log"]
+    lines = open(source, encoding="utf-8").read().splitlines()
+    name = os.path.basename(source)
+    errors = [f"{name}({i},12) : error 154: 'oops' - semicolon expected" for i, line in enumerate(lines, 1) if "oops" in line]
+    out = errors + [f"Result: {len(errors)} errors, 0 warnings, 10 ms elapsed"]
+    with open(log, "w", encoding="utf-16") as f:
+        f.write("\r\n".join(out) + "\r\n")
+    if not errors:
+        open(source[:-4] + ".ex5", "wb").write(b"EX5")
+    sys.exit(len(errors) == 0)
+
+if exe == "terminal64.exe":
+    ini = opts["/config"]
+    folder = os.path.dirname(ini)
+    settings = dict(line.strip().split("=", 1) for line in open(ini) if "=" in line)
+    with open(os.path.join(folder, "args.txt"), "w") as f:
+        f.write(open(ini).read())
+    rows = {
+        "Expert": settings["Expert"], "Symbol": settings["Symbol"], "Initial Deposit": "500.00",
+        "History Quality": "100%", "Bars": "3 143", "Total Net Profit": "-28.91", "Gross Profit": "39.45",
+        "Gross Loss": "-68.36", "Profit Factor": "0.58", "Expected Payoff": "-0.51",
+        "Balance Drawdown Maximal": "40.44 (8.01%)", "Equity Drawdown Relative": "8.72% (43.80)",
+        "Recovery Factor": "-0.65", "Sharpe Ratio": "-5.00", "Total Trades": "57",
+        "Profit Trades (% of total)": "12 (21.05%)", "Long Trades (won %)": "28 (10.71%)",
+    }
+    page = "<html><body><table>" + "".join(f"<tr><td nowrap>{k}:</td>\r\n<td nowrap><b>{v}</b></td></tr>" for k, v in rows.items()) + "</table></body></html>"
+    with open(os.path.join(folder, settings["Report"] + ".htm"), "w", encoding="utf-16") as f:
+        f.write(page)
+    logs = os.path.join(folder, "Tester", "Agent-127.0.0.1-3000", "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, "20261211.log"), "w", encoding="utf-16") as f:
+        f.write("CS\t0\t10:00:00.000\tTest\t2026.09.03 09:00:00   ClaudeMT5 REFUSED VOLUME_LIMIT: 0.50 lots is over max_volume 0.10\r\n")
+    sys.exit(0)
+
+sys.exit(f"unknown program {exe}")

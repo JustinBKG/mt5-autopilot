@@ -3,6 +3,8 @@
     <dir>/strategies/<id>/strategy.json   what the strategy is: executor, status, symbols, limits...
     <dir>/strategies/<id>/strategy.md     its rules, in words (the current version)
     <dir>/strategies/<id>/versions/v<N>.md  every version of the rules, kept
+    <dir>/strategies/<id>/robot/v<N>.mq5    a robot strategy's code, every version kept
+    <dir>/strategies/<id>/backtests/*.json  its backtest results
 
 <dir> is ~/.mt5-autotrade (MT5_AUTOTRADE_DIR). Standard library only: the plugin's server (Windows
 Python in Wine) and the mt5 command (Linux Python) both use this file, so they follow the same rules.
@@ -212,7 +214,7 @@ def set_status(base, sid, status):
     current = meta["status"]
     if status == "active":
         if meta["executor"] == "robot":
-            raise LibraryError("ROBOT_NOT_AVAILABLE", "Robot strategies cannot be activated yet: robot mode comes in a later version. Use executor claude for now.")
+            raise LibraryError("ROBOT_NOT_AVAILABLE", "Robot strategies can be written, compiled and backtested (/mt5:robot); putting them to work in MT5 comes in the next version.")
         if not meta["symbols"]:
             raise LibraryError("INVALID_REQUEST", "Set the strategy's symbols before activating it.")
         if not text_of(base, sid).strip():
@@ -274,3 +276,80 @@ def next_check(base, now, offset=0, after_close=60):
         elif at == best:
             ids.append(meta["id"])
     return best, ids
+
+
+# ---------------------------------------------------------------- robots
+
+def save_robot_code(base, sid, code):
+    """Keep a new version of a robot strategy's code. Returns (meta, robot version, path)."""
+    meta = get(base, sid)
+    if meta["executor"] != "robot":
+        raise LibraryError("NOT_A_ROBOT", f"Strategy {sid} is executed by Claude. A robot needs a strategy with executor robot: save_strategy with executor robot (a new id keeps the Claude one as it is).")
+    if not text_of(base, sid).strip():
+        raise LibraryError("INVALID_REQUEST", "Write the strategy's rules first: the robot follows them.")
+    folder = os.path.join(_strategies(base), sid, "robot")
+    os.makedirs(folder, exist_ok=True)
+    robot = meta.get("robot") or {"version": 0}
+    robot = {"version": robot["version"] + 1, "rules_version": meta["version"], "compiled": None, "saved": _now()}
+    path = os.path.join(folder, f"v{robot['version']}.mq5")
+    _write(path, code)
+    meta["robot"] = robot
+    if meta["status"] == "tested":
+        meta["status"] = "draft"  # the backtest was for the old code
+    _save_meta(base, meta)
+    return meta, robot["version"], path
+
+
+def robot_code(base, sid, version=None):
+    meta = get(base, sid)
+    robot = meta.get("robot")
+    if not robot:
+        return None
+    try:
+        with open(os.path.join(_strategies(base), sid, "robot", f"v{version or robot['version']}.mq5"), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def mark_compiled(base, sid, version, ok, warnings=0):
+    meta = get(base, sid)
+    if meta.get("robot", {}).get("version") == version:
+        meta["robot"].update(compiled=_now() if ok else None, ok=ok, warnings=warnings)
+        _save_meta(base, meta)
+    return meta
+
+
+def robot_ready(meta):
+    """The robot's latest code compiled, and for the current rules."""
+    robot = meta.get("robot") or {}
+    return bool(robot.get("compiled")) and robot.get("rules_version") == meta["version"]
+
+
+def record_backtest(base, sid, result):
+    """Keep a backtest's results. A strategy whose current robot passed one becomes tested."""
+    meta = get(base, sid)
+    folder = os.path.join(_strategies(base), sid, "backtests")
+    os.makedirs(folder, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    result = dict(result, rules_version=meta["version"], robot_version=(meta.get("robot") or {}).get("version"), run=_now())
+    _write(os.path.join(folder, f"{stamp}-r{result['robot_version']}.json"), json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+    meta["last_backtest"] = {k: result.get(k) for k in ("run", "robot_version", "rules_version", "symbol", "timeframe", "from", "to", "summary")}
+    if robot_ready(meta) and meta["status"] == "draft":
+        meta["status"] = "tested"
+    _save_meta(base, meta)
+    return meta
+
+
+def backtests(base, sid):
+    folder = os.path.join(_strategies(base), sid, "backtests")
+    out = []
+    if os.path.isdir(folder):
+        for name in sorted(os.listdir(folder)):
+            if name.endswith(".json"):
+                try:
+                    data = _read_json(os.path.join(folder, name))
+                except (OSError, ValueError):
+                    continue
+                out.append({k: data.get(k) for k in ("run", "robot_version", "rules_version", "symbol", "timeframe", "from", "to", "model", "deposit", "summary")})
+    return out

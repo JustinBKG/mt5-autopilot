@@ -18,7 +18,7 @@ STATE = set(filter(None, os.environ.get("FAKE_MT5_STATE", "").split(",")))
 NOW = 1764856800  # broker time of the current tick
 _initialized = False
 
-Terminal = namedtuple("Terminal", "name company build connected trade_allowed ping_last")
+Terminal = namedtuple("Terminal", "name company build connected trade_allowed ping_last path data_path")
 Account = namedtuple("Account", "login name server company trade_mode currency leverage balance equity profit margin margin_free margin_level margin_mode trade_allowed")
 Position = namedtuple("Position", "ticket symbol type volume price_open price_current sl tp profit swap time magic comment")
 Order = namedtuple("Order", "ticket symbol type volume_current price_open sl tp time_setup time_expiration magic comment")
@@ -69,7 +69,8 @@ def shutdown():
 
 
 def terminal_info():
-    return Terminal("MetaTrader 5", "Demo Broker Ltd", 4755, True, "algo_off" not in STATE, 42000) if _initialized else None
+    folder = os.environ.get("FAKE_MT5_FOLDER", "/nonexistent/MetaTrader 5")
+    return Terminal("MetaTrader 5", "Demo Broker Ltd", 4755, True, "algo_off" not in STATE, 42000, folder, folder) if _initialized else None
 
 
 def account_info():

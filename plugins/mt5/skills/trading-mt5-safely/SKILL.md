@@ -61,6 +61,7 @@ The user can have many strategies (`list_strategies`): each has an executor (`cl
 - **One active strategy per symbol.** `SYMBOL_TAKEN` when activating means another active strategy has that symbol: offer a switch.
 - **Switching**, pausing or retiring lets the old strategy **finish** by default: it opens nothing new and manages its open trades until they close (status `finishing`); a new strategy on the same symbol waits for them (`SYMBOL_BUSY`). The other choice is to close them now, each close confirmed.
 - Change the library (`save_strategy`, `set_strategy_status`) only when the user asks, after saying what will happen. Trades placed by hand in a chat need no strategy.
+- **Robots** (executor `robot`): `/mt5:robot` writes the Expert Advisor, `compile_robot` and `backtest_robot` build and test it, only when the user asks. A backtest is the past: never present it as a promise. Robots cannot be put to work yet.
 
 If `preview_order` lists blockers, say what they are. Do not look for a way around them: `TRADING_OFF`, `LIVE_REFUSED`, `VOLUME_LIMIT`, `DAILY_LIMIT`, `DAILY_LOSS_LIMIT`, `POSITION_LIMIT`, `STOPPED`, `SYMBOL_NOT_ALLOWED`, `STOP_LOSS_REQUIRED` and the `STRATEGY_*` limits are limits the user set, and only they change them, under `/plugin` → mt5 → configure. **Never split an order to get under `max_volume`.**
 

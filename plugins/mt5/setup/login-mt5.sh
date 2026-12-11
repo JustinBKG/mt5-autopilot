@@ -14,7 +14,7 @@ set -euo pipefail
 
 HERE="$(dirname "${BASH_SOURCE[0]}")"
 export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all
-terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe 2>/dev/null | head -n 1)"
+terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
 [ -n "$terminal" ] || { echo "MT5 is not installed yet. Run \"mt5 install\" first, then \"mt5 login\" again."; exit 1; }
 python_exe='C:\Python312\python.exe'
 

@@ -33,7 +33,7 @@ def session(messages, state="", fake=True, settings=None):
 
 
 READ_TOOLS = {"terminal_status", "get_account", "list_positions", "list_orders", "get_quote", "get_candles", "get_indicators", "get_history", "list_symbols", "trading_settings", "preview_order", "list_strategies"}
-LIBRARY_TOOLS = {"save_strategy", "set_strategy_status"}
+LIBRARY_TOOLS = {"save_strategy", "set_strategy_status", "compile_robot", "backtest_robot"}
 TRADE_TOOLS = {"place_market_order", "place_pending_order", "close_position", "modify_position", "cancel_order"}
 
 INIT = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}}
@@ -734,6 +734,124 @@ class Strategies(unittest.TestCase):
             self.assertTrue(text.startswith("NOT_IN_UNATTENDED_RUN"), text)
         # with someone here, the user's own positions can be managed
         self.assertFalse(self.run_calls([("close_position", {"ticket": 111})])[0][1])
+
+
+ROBOT = """// EMA cross robot (test)
+input double Lots = 0.01;
+int OnInit() { return INIT_SUCCEEDED; }
+void OnTick()
+  {
+   if(!ClaudeNewBar(_Symbol, CLAUDE_TIMEFRAME)) return;   // OrderSend in a comment is fine
+   ClaudeBuy(_Symbol, Lots, SymbolInfoDouble(_Symbol, SYMBOL_ASK) - 0.002);
+  }
+"""
+
+
+class Robots(unittest.TestCase):
+    """compile_robot and backtest_robot, with tests/fake/mt5_exec.py in place of MetaEditor and the tester."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.base = str(root / "lib")
+        self.main = root / "MetaTrader 5"
+        self.tester = root / "MetaTrader 5 Tester"
+        (self.main / "Config").mkdir(parents=True)
+        (self.main / "Config" / "accounts.dat").write_text("x")
+        self.tester.mkdir()
+        (self.tester / "terminal64.exe").write_text("")
+        library.save(self.base, "ema-robot", text="EMA cross", executor="robot", symbols=["EURUSD"], limits={"max_positions": 1})
+        library.save(self.base, "claude-one", text="Rules", symbols=["XAUUSD"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_calls(self, steps, **settings):
+        env = dict(MT5_AUTOTRADE_DIR=self.base, FAKE_MT5_FOLDER=str(self.main), MT5_ROBOT_EXEC=str(FAKE / "mt5_exec.py"), **settings)
+        return calls(steps, settings=env)
+
+    def compile(self, code=ROBOT, sid="ema-robot"):
+        return self.run_calls([("compile_robot", {"id": sid, "code": code})])[0]
+
+    def test_code_is_checked_before_compiling(self):
+        for bad, why in [(ROBOT.replace("ClaudeBuy(", "OrderSend("), "OrderSend"), (ROBOT + "\nCTrade t;", "CTrade"),
+                         ("#include <Trade/Trade.mqh>\n" + ROBOT, "Trade library"), ('#import "kernel32.dll"\n' + ROBOT, "#import"),
+                         (ROBOT + "\n#define CLAUDE_MAX_VOLUME 5", "CLAUDE_"), (ROBOT.replace("OnTick", "OnTock"), "OnTick"),
+                         (ROBOT + '\nvoid f() { WebRequest("GET", "x", "", 0, a, b, c); }', "network"),
+                         (ROBOT + "\nvoid g() { ClaudeOpen_(ORDER_TYPE_BUY, _Symbol, 1, 0, 0, 0, 0, \"\"); }", "internal")]:
+            text, err = self.compile(bad)
+            self.assertTrue(err and text.startswith("CODE_REFUSED"), text)
+            self.assertIn(why, text)
+        self.assertFalse(self.compile(ROBOT + '\nstring s = "OrderSend";')[1], "in a string or comment it is only text")
+
+    def test_compile_errors_use_the_robots_own_line_numbers(self):
+        code = ROBOT.replace("input double Lots = 0.01;", "input double Lots = 0.01 oops")
+        data, err = self.compile(code)
+        self.assertFalse(err, data)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["errors"][0]["line"], 2)
+        self.assertEqual(library.get(self.base, "ema-robot")["robot"]["compiled"], None)
+
+    def test_compile_writes_limits_and_guard(self):
+        data, err = self.compile()
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["robot_version"], 1)
+        source = (self.main / "MQL5" / "Experts" / "ClaudeMT5" / "ema-robot.mq5").read_text()
+        for line in ['#define CLAUDE_STRATEGY "ema-robot"', "#define CLAUDE_MAGIC 26121001", '#define CLAUDE_SYMBOLS "EURUSD"',
+                     "#define CLAUDE_MAX_VOLUME 0.10", "#define CLAUDE_MAX_POSITIONS 1", "#define CLAUDE_REQUIRE_SL true",
+                     "#define CLAUDE_ALLOW_LIVE false", "#include <ClaudeMT5/Guard.mqh>"]:
+            self.assertIn(line, source)
+        self.assertTrue(source.endswith(ROBOT))
+        self.assertIn("ClaudeBuy", (self.main / "MQL5" / "Include" / "ClaudeMT5" / "Guard.mqh").read_text())
+        self.assertTrue(Path(self.base, "strategies", "ema-robot", "robot", "v1.mq5").exists())
+        text, _ = self.compile(sid="claude-one")
+        self.assertTrue(text.startswith("NOT_A_ROBOT"), text)
+
+    def test_backtest(self):
+        text, _ = self.run_calls([("backtest_robot", {"id": "ema-robot"})])[0]
+        self.assertTrue(text.startswith("NOT_COMPILED"), text)
+        saved = self.tester / "MQL5" / "Profiles" / "Tester" / "ema-robot.set"
+        saved.parent.mkdir(parents=True)
+        saved.write_text("Lots=0.5")
+        (compiled, _), (data, err) = self.run_calls([("compile_robot", {"id": "ema-robot", "code": ROBOT}),
+                                                    ("backtest_robot", {"id": "ema-robot", "from": "2026-06-01", "to": "2026-12-01", "deposit": 500})])
+        self.assertFalse(err, data)
+        self.assertEqual((data["summary"]["net_profit"], data["summary"]["profit_factor"], data["summary"]["trades"]), (-28.91, 0.58, 57))
+        self.assertEqual((data["summary"]["won_percent"], data["summary"]["max_equity_drawdown_percent"], data["summary"]["bars"]), (21.05, 8.72, 3143))
+        self.assertEqual(data["guard_refusals"], {"VOLUME_LIMIT": 1})
+        self.assertEqual((data["status"], data["robot_version"]), ("tested", 1))
+        ini = (self.tester / "args.txt").read_text()
+        for line in ["Expert=ClaudeMT5\\ema-robot.ex5", "Symbol=EURUSD", "Period=H1", "Model=1", "FromDate=2026.06.01", "ToDate=2026.12.01", "Deposit=500", "ShutdownTerminal=1"]:
+            self.assertIn(line, ini)
+        self.assertFalse(saved.exists(), "the last run's inputs are not reused")
+        self.assertTrue((self.tester / "Config" / "accounts.dat").exists(), "the tester copy gets the accounts")
+        self.assertTrue((self.tester / "MQL5" / "Experts" / "ClaudeMT5" / "ema-robot.ex5").exists())
+        listed, _ = self.run_calls([("list_strategies", {"ids": ["ema-robot"], "include_text": True})])[0]
+        mine = listed["strategies"][0]
+        self.assertEqual(len(mine["backtests"]), 1)
+        self.assertEqual(mine["robot_code"], ROBOT)
+        self.assertEqual(mine["last_backtest"]["summary"]["trades"], 57)
+        # new rules: the robot and its backtest are for the old ones
+        library.save(self.base, "ema-robot", text="EMA cross, version 2")
+        self.assertEqual(library.get(self.base, "ema-robot")["status"], "draft")
+        text, _ = self.run_calls([("backtest_robot", {"id": "ema-robot"})])[0]
+        self.assertTrue(text.startswith("NOT_COMPILED"), text)
+
+    def test_backtest_arguments(self):
+        self.compile()
+        for args, code in [({"from": "2026-13-01"}, "INVALID_REQUEST"), ({"from": "2026-12-01", "to": "2026-06-01"}, "INVALID_REQUEST"),
+                           ({"symbol": "XAUUSD"}, "SYMBOL_NOT_IN_STRATEGY"), ({"model": "magic"}, "INVALID_REQUEST")]:
+            text, _ = self.run_calls([("backtest_robot", dict(args, id="ema-robot"))])[0]
+            self.assertTrue(text.startswith(code), (args, text))
+        (self.tester / "terminal64.exe").unlink()
+        text, _ = self.run_calls([("backtest_robot", {"id": "ema-robot"})])[0]
+        self.assertTrue(text.startswith("TESTER_NOT_READY"), text)
+
+    def test_not_in_unattended_runs(self):
+        run = {"MT5_UNATTENDED_TRADING": "true", "MT5_AUTONOMOUS_RUN": "1"}
+        for step in [("compile_robot", {"id": "ema-robot", "code": ROBOT}), ("backtest_robot", {"id": "ema-robot"})]:
+            text, _ = self.run_calls([step], **run)[0]
+            self.assertTrue(text.startswith("NOT_IN_UNATTENDED_RUN"), text)
 
 
 HOOK = ROOT / "plugins" / "mt5" / "scripts" / "confirm_trade.py"
