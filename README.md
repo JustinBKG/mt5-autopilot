@@ -289,9 +289,12 @@ claude --plugin-dir ./plugins/mt5          # try without installing
 - **0.5**: robot strategies: `/mt5:robot` writes an Expert Advisor from your
   strategy, the plugin compiles and backtests it, and tested robots trade inside MT5 with no Claude
   usage, several at once.
-- **0.5.1** (this version): on a VPS whose boot target is graphical but has no display manager, MT5
+- **0.5.1**: on a VPS whose boot target is graphical but has no display manager, MT5
   uses the virtual screen instead of waiting for a desktop login; the `mt5` command also finds the
   plugin in bcode's folder.
+- **0.5.2** (this version): `mt5 install` works without Wine's 32-bit part (common on a VPS):
+  Windows Python comes from the PSF's 64-bit NuGet package, checked against a pinned hash; the
+  `mt5` command runs the newest installed version right after an update.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.

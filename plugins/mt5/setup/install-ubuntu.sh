@@ -6,15 +6,19 @@
 #
 # Missing system packages (Wine, curl, Xvfb for a virtual screen, x11vnc to look at it) are
 # installed with apt, which asks for your Linux password once; everything else needs no sudo.
-# It downloads only from Ubuntu's archive, MetaQuotes (MT5), python.org (Python) and PyPI
-# (MetaTrader5, numpy). Works the same on a desktop PC and on a VPS with no screen.
+# It downloads only from Ubuntu's archive, MetaQuotes (MT5), the Python Software Foundation's
+# official NuGet package (Python, checked against a pinned SHA-256) and PyPI (MetaTrader5, numpy). Works the same on a desktop PC and on a VPS with no screen.
 # It never asks for or stores your broker password: you log in inside MT5 afterwards.
 set -euo pipefail
 
 PREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}"
 PY_VERSION="3.12.10"
 MT5_URL="https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe"
-PY_URL="https://www.python.org/ftp/python/${PY_VERSION}/python-${PY_VERSION}-amd64.exe"
+# Python as the PSF's NuGet package: a plain 64-bit folder with pip, no installer. The python.org
+# installer's launcher is a 32-bit program, which Ubuntu's Wine cannot run without 32-bit support
+# (common on a VPS). The hash is NuGet's published one for this version.
+PY_URL="https://www.nuget.org/api/v2/package/python/${PY_VERSION}"
+PY_SHA256="0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8"
 
 export WINEPREFIX="$PREFIX" WINEARCH=win64 WINEDEBUG=-all
 CURRENT="starting"
@@ -56,7 +60,8 @@ mt5_display   # Wine and the MT5 installer need a screen: the desktop, or a virt
 
 step "Wine prefix at $PREFIX ($(wine --version))"
 if [ ! -d "$PREFIX/drive_c" ]; then
-  WINEDLLOVERRIDES="mscoree,mshtml=" wineboot -u
+  # Without Wine's 32-bit part, wineboot warns about syswow64: harmless, MT5 and Python are 64-bit.
+  { WINEDLLOVERRIDES="mscoree,mshtml=" wineboot -u 2>&1 || true; } | grep -v -i 'syswow64' || true
 fi
 wine reg add 'HKEY_CURRENT_USER\Software\Wine' /v Version /d win10 /f >/dev/null
 
@@ -75,17 +80,24 @@ echo "MT5: $terminal"
 
 step "Windows Python $PY_VERSION"
 if [ ! -f "$PREFIX/drive_c/Python312/python.exe" ]; then
-  curl -fL --proto '=https' -o "$work/python.exe" "$PY_URL"
-  wine "$work/python.exe" /quiet InstallAllUsers=0 'TargetDir=C:\Python312' PrependPath=0 \
-    Include_launcher=0 Include_test=0 Include_doc=0 Include_tcltk=0 Shortcuts=0 || true
-  wineserver -w || true
+  curl -fL --proto '=https' -o "$work/python.nupkg" "$PY_URL"
+  echo "$PY_SHA256  $work/python.nupkg" | sha256sum -c --quiet - \
+    || { CURRENT="Windows Python (the download is not the expected file)"; failed; trap - ERR; exit 1; }
+  python3 -I -c 'import sys, zipfile, os
+z = zipfile.ZipFile(sys.argv[1]); dest = sys.argv[2]
+for m in z.infolist():
+    if m.filename.startswith("tools/") and not m.is_dir():
+        out = os.path.join(dest, m.filename[len("tools/"):])
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with z.open(m) as src, open(out, "wb") as dst:
+            dst.write(src.read())' "$work/python.nupkg" "$PREFIX/drive_c/Python312"
 fi
-[ -f "$PREFIX/drive_c/Python312/python.exe" ] || { CURRENT="Windows Python (the installer finished but Python is not there)"; echo "Windows Python did not install. If it fails again: install WineHQ stable (https://wiki.winehq.org/Ubuntu), then run mt5 install again." >&2; failed; trap - ERR; exit 1; }
+[ -f "$PREFIX/drive_c/Python312/python.exe" ] || { CURRENT="Windows Python (unpacked, but python.exe is not there)"; failed; trap - ERR; exit 1; }
 
 step "MetaTrader5 package"
 # numpy 2.3+ calls ucrtbase.dll functions (crealf) that Wine 9.0 lacks, so MetaTrader5 crashes on import.
 # numpy 1.26 works with MetaTrader5 and Wine 9.0.
-wine 'C:\Python312\python.exe' -m pip install --disable-pip-version-check --no-cache-dir --upgrade MetaTrader5 'numpy<2'
+wine 'C:\Python312\python.exe' -m pip install --disable-pip-version-check --no-warn-script-location --no-cache-dir --upgrade MetaTrader5 'numpy<2'
 wine 'C:\Python312\python.exe' -c "import MetaTrader5 as m; print('MetaTrader5', m.__version__)"
 
 bash "$(dirname "${BASH_SOURCE[0]}")/../scripts/mt5" link >/dev/null 2>&1 || true
