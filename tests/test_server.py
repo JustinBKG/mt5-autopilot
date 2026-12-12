@@ -1161,5 +1161,34 @@ class Manifests(unittest.TestCase):
             self.assertRegex(path.read_text(), re.compile(r"^---\ndescription: .+\n", re.M), path.name)
 
 
+class Screen(unittest.TestCase):
+    """PC or VPS: only a machine with a display manager waits for a desktop login."""
+
+    def has_desktop(self, default, dm_enabled, dm_unit):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d, "systemctl")
+            fake.write_text("#!/bin/sh\n"
+                            f'[ "$1" = get-default ] && {{ echo {default}; exit 0; }}\n'
+                            f'[ "$1" = is-enabled ] && exit {0 if dm_enabled else 1}\nexit 1\n')
+            fake.chmod(0o755)
+            unit = Path(d, "dm.service")
+            if dm_unit:
+                unit.write_text("x")
+            env = dict(os.environ, PATH=f"{d}:{os.environ['PATH']}", MT5_DM_UNIT=str(unit), MT5_SCREEN="auto")
+            script = ROOT / "plugins/mt5/scripts/display.sh"
+            r = subprocess.run(["bash", "-c", f'source "{script}"; mt5_has_desktop'], env=env)
+            return r.returncode == 0
+
+    def test_cloud_server_with_graphical_target_is_a_vps(self):
+        self.assertFalse(self.has_desktop("graphical.target", False, False))
+
+    def test_pc_with_a_display_manager_is_a_desktop(self):
+        self.assertTrue(self.has_desktop("graphical.target", False, True))
+        self.assertTrue(self.has_desktop("graphical.target", True, False))
+
+    def test_text_mode_is_a_vps(self):
+        self.assertFalse(self.has_desktop("multi-user.target", True, True))
+
+
 if __name__ == "__main__":
     unittest.main()

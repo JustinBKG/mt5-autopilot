@@ -14,13 +14,16 @@
 
 _mt5_screen_exists() { [ -S "/tmp/.X11-unix/X${1#:}" ]; }
 
-# A machine with a desktop: it boots to the graphical login screen.
+# A machine with a desktop: it boots to a graphical login screen, so a display manager (GDM,
+# LightDM, SDDM...) is installed and enabled. Many cloud servers boot to graphical.target with no
+# display manager at all: they are VPSs, with nobody to log in to a desktop.
 mt5_has_desktop() {
   case "${MT5_SCREEN:-auto}" in
     virtual) return 1 ;;
     desktop) return 0 ;;
   esac
-  [ "$(systemctl get-default 2>/dev/null)" = graphical.target ]
+  [ "$(systemctl get-default 2>/dev/null)" = graphical.target ] || return 1
+  [ -e "${MT5_DM_UNIT:-/etc/systemd/system/display-manager.service}" ] || systemctl is-enabled --quiet display-manager.service 2>/dev/null
 }
 
 # The desktop's access cookie. A service started before you logged in, or kept from an earlier
