@@ -286,9 +286,12 @@ claude --plugin-dir ./plugins/mt5          # try without installing
   stop, `/mt5:report`, `/mt5:strategy`, the `mt5` command, PC and VPS (Xvfb), login without clicking.
 - **0.4**: exact indicators; a strategy library: several strategies at once (one per
   symbol), versions, their own limits, switching that lets open trades finish, results per strategy.
-- **0.5** (this version): robot strategies: `/mt5:robot` writes an Expert Advisor from your
+- **0.5**: robot strategies: `/mt5:robot` writes an Expert Advisor from your
   strategy, the plugin compiles and backtests it, and tested robots trade inside MT5 with no Claude
   usage, several at once.
+- **0.5.1** (this version): on a VPS whose boot target is graphical but has no display manager, MT5
+  uses the virtual screen instead of waiting for a desktop login; the `mt5` command also finds the
+  plugin in bcode's folder.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.
