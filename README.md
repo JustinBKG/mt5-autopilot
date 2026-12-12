@@ -25,8 +25,8 @@ your broker (a **demo** account to start).
 
 1. **In Claude Code**, install the plugin, then restart Claude Code:
    ```
-   /plugin marketplace add JustinBKG/mt5-autopilot
-   /plugin install mt5@mt5-autopilot
+   /plugin marketplace add JustinBKG/agent-plugins
+   /plugin install mt5@bonkoungou
    ```
 2. **In Claude Code**: `/mt5:setup`. It checks the machine, adds the short `mt5` command to your
    terminal, and says what is missing.
@@ -277,7 +277,7 @@ strategies. Robots need no AI at all once built.
 python3 -m unittest discover -s tests      # uses tests/fake/MetaTrader5.py, no MT5 needed
 claude plugin validate . --strict
 claude --plugin-dir ./plugins/mt5          # try without installing
-/plugin marketplace add /path/to/mt5-autopilot      # install from a local copy
+/plugin marketplace add /path/to/mt5-autopilot      # install from a local copy (development only; users install mt5@bonkoungou)
 ```
 
 ## Roadmap

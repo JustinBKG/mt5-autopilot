@@ -1,14 +1,21 @@
 {
   "name": "mt5-autopilot",
-  "owner": { "name": "Justin BONKOUNGOU" },
-  "description": "A private marketplace for the mt5 plugin: MetaTrader 5 in Claude Code, from your own terminal, with no third-party service.",
+  "owner": {
+    "name": "Justin BONKOUNGOU"
+  },
+  "description": "For development only: install the mt5 plugin from a local copy. Users install it from the bonkoungou marketplace (JustinBKG/agent-plugins) as mt5@bonkoungou.",
   "plugins": [
     {
       "name": "mt5",
       "source": "./plugins/mt5",
       "description": "Read your MetaTrader 5 account, positions, prices and history in Claude Code and trade it within limits you set: each trade confirmed, or unattended by your written strategy if you turn that on.",
       "category": "trading",
-      "tags": ["mt5", "metatrader", "trading", "mcp"]
+      "tags": [
+        "mt5",
+        "metatrader",
+        "trading",
+        "mcp"
+      ]
     }
   ]
 }
