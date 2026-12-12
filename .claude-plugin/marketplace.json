@@ -1,5 +1,5 @@
 {
-  "name": "mt5-local",
+  "name": "mt5-autopilot",
   "owner": { "name": "Justin BONKOUNGOU" },
   "description": "A private marketplace for the mt5 plugin: MetaTrader 5 in Claude Code, from your own terminal, with no third-party service.",
   "plugins": [

@@ -1,4 +1,4 @@
-# mt5 — MetaTrader 5 in Claude Code, with no third-party service
+# mt5-autopilot — MetaTrader 5 for Claude Code, with no third-party service
 
 A Claude Code plugin for **your own** MetaTrader 5 terminal, through MetaQuotes' official
 `MetaTrader5` Python package: read your account, positions, prices and history, trade with a
@@ -25,8 +25,8 @@ your broker (a **demo** account to start).
 
 1. **In Claude Code**, install the plugin, then restart Claude Code:
    ```
-   /plugin marketplace add JustinBKG/mt5-claude-plugin
-   /plugin install mt5@mt5-local
+   /plugin marketplace add JustinBKG/mt5-autopilot
+   /plugin install mt5@mt5-autopilot
    ```
 2. **In Claude Code**: `/mt5:setup`. It checks the machine, adds the short `mt5` command to your
    terminal, and says what is missing.
@@ -223,6 +223,31 @@ The same steps work on both:
   never on the internet.
 - `MT5_SCREEN=virtual` or `MT5_SCREEN=desktop` overrides the choice.
 
+## Other AI agents
+
+The plugin is made for Claude Code, but its server is a standard
+[MCP](https://modelcontextprotocol.io) server, so other MCP clients (Claude Desktop, Cursor, VS Code,
+Codex CLI, Gemini CLI…) can use its tools after `mt5 install` and `mt5 login`. Not tested with each
+of them. Add a stdio server like this, in your client's own MCP settings format:
+
+```json
+{
+  "mt5": {
+    "command": "bash",
+    "args": ["/path/to/mt5-autopilot/plugins/mt5/scripts/run-server.sh"],
+    "env": { "MT5_ALLOW_TRADING": "false" }
+  }
+}
+```
+
+The settings are environment variables there: `MT5_ALLOW_TRADING`, `MT5_ALLOW_LIVE`,
+`MT5_MAX_VOLUME`, `MT5_MAX_ORDERS_PER_DAY`, `MT5_ALLOWED_SYMBOLS`, `MT5_REQUIRE_STOP_LOSS`,
+`MT5_MAX_DAILY_LOSS_PERCENT`, `MT5_MAX_OPEN_POSITIONS` (same meanings as in
+[Trading settings](#trading-settings)). The server enforces its limits and the emergency stop in any
+client. What only Claude Code has: the `/mt5:` commands, the settings screen, the hook that asks your
+yes before each trade (rely on your client's own tool approval instead), and unattended Claude
+strategies. Robots need no AI at all once built.
+
 ## Environment variables
 
 | Variable | Default | Meaning |
@@ -252,7 +277,7 @@ The same steps work on both:
 python3 -m unittest discover -s tests      # uses tests/fake/MetaTrader5.py, no MT5 needed
 claude plugin validate . --strict
 claude --plugin-dir ./plugins/mt5          # try without installing
-/plugin marketplace add ~/webApps/mt5-claude-plugin   # install from this folder
+/plugin marketplace add /path/to/mt5-autopilot      # install from a local copy
 ```
 
 ## Roadmap

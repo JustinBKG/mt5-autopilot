@@ -1115,7 +1115,7 @@ class Mt5Command(unittest.TestCase):
         launcher = Path(self.home.name, ".local/bin/mt5")
         # Claude Code moved the plugin to a new version folder: the recorded one is gone.
         Path(self.home.name, ".mt5-autotrade/plugin-root").write_text("/gone/0.3.0\n")
-        moved = Path(self.home.name, ".claude/plugins/cache/mt5-local/mt5/0.3.1")
+        moved = Path(self.home.name, ".claude/plugins/cache/mt5-autopilot/mt5/0.3.1")
         (moved / "scripts").mkdir(parents=True)
         (moved / "scripts/mt5").write_text("#!/usr/bin/env bash\necho moved-$1\n")
         (moved / "scripts/mt5").chmod(0o755)

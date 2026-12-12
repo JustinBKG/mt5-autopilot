@@ -33,7 +33,7 @@ FAILED
 trap failed ERR
 
 cat <<INTRO
-mt5 install: sets up MetaTrader 5 for the mt5 Claude Code plugin, in $PREFIX.
+mt5 install: sets up MetaTrader 5 for the mt5-autopilot plugin for Claude Code, in $PREFIX.
 It takes 5 to 10 minutes. It may ask your Linux password once (for system packages),
 and MT5 may open a window during the install: you can close it. It never asks for your
 broker password: that comes later, with "mt5 login".

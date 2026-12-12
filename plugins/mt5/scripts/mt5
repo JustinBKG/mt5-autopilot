@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mt5: one short command for everything the mt5 Claude Code plugin does outside Claude.
+# mt5: one short command for everything the mt5-autopilot plugin for Claude Code does outside Claude.
 #
 #   mt5 install            install Wine, MT5, Windows Python and the MetaTrader5 package (once)
 #   mt5 login              log MT5 in to your trade account; no clicking, works without a screen
@@ -41,7 +41,7 @@ link() {
   mkdir -p "$(dirname "$BIN")"
   cat >"$BIN" <<'LAUNCHER'
 #!/usr/bin/env bash
-# The "mt5" command of the mt5 Claude Code plugin, written by "mt5 link". It runs the plugin's
+# The "mt5" command of the mt5-autopilot plugin for Claude Code, written by "mt5 link". It runs the plugin's
 # scripts/mt5 from wherever Claude Code keeps the plugin now (it moves with each update).
 dir="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}"
 root="$(cat "$dir/plugin-root" 2>/dev/null)"
