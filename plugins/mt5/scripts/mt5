@@ -41,15 +41,17 @@ link() {
   mkdir -p "$(dirname "$BIN")"
   cat >"$BIN" <<'LAUNCHER'
 #!/usr/bin/env bash
-# The "mt5" command of the mt5-autopilot plugin for Claude Code, written by "mt5 link". It runs the plugin's
-# scripts/mt5 from wherever Claude Code keeps the plugin now (it moves with each update).
+# The "mt5" command of the mt5-autopilot plugin, written by "mt5 link". It runs the plugin's
+# scripts/mt5 from wherever Claude Code or bcode keeps the plugin now (it moves with each update).
 dir="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}"
 root="$(cat "$dir/plugin-root" 2>/dev/null)"
 if [ ! -x "$root/scripts/mt5" ]; then
-  root="$(find "$HOME/.claude/plugins" -path '*/mt5/*' -name mt5 -path '*/scripts/*' -type f 2>/dev/null \
-    | sed 's#/scripts/mt5$##' | sort -V | tail -n 1)"
+  # The most recently installed copy, in Claude Code's or bcode's plugin folder.
+  root="$(find "$HOME/.claude/plugins" "${XDG_DATA_HOME:-$HOME/.local/share}/bcode/plugins" \
+    -path '*/mt5/*' -name mt5 -path '*/scripts/*' -type f -printf '%T@ %h\n' 2>/dev/null \
+    | sort -n | tail -n 1 | cut -d' ' -f2- | sed 's#/scripts$##')"
 fi
-[ -x "$root/scripts/mt5" ] || { echo "mt5: the plugin was not found. In Claude Code: /plugin install mt5, then /mt5:setup." >&2; exit 1; }
+[ -x "$root/scripts/mt5" ] || { echo "mt5: the plugin was not found. In Claude Code or bcode: /plugin install mt5@bonkoungou, then /mt5:setup." >&2; exit 1; }
 exec "$root/scripts/mt5" "$@"
 LAUNCHER
   chmod +x "$BIN"

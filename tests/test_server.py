@@ -1120,6 +1120,13 @@ class Mt5Command(unittest.TestCase):
         (moved / "scripts/mt5").write_text("#!/usr/bin/env bash\necho moved-$1\n")
         (moved / "scripts/mt5").chmod(0o755)
         self.assertEqual(self.run_cli("where", program=launcher).stdout.strip(), "moved-where")
+        # Updated later with bcode: its newer copy wins.
+        newer = Path(self.home.name, ".local/share/bcode/plugins/cache/bonkoungou/mt5/0.6.0")
+        (newer / "scripts").mkdir(parents=True)
+        (newer / "scripts/mt5").write_text("#!/usr/bin/env bash\necho bcode-$1\n")
+        (newer / "scripts/mt5").chmod(0o755)
+        os.utime(moved / "scripts/mt5", (1, 1))
+        self.assertEqual(self.run_cli("where", program=launcher).stdout.strip(), "bcode-where")
 
     def test_quiet_link_only_records(self):
         self.run_cli("link", "--quiet")

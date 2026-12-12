@@ -41,8 +41,11 @@ version.
 - `.claude-plugin/marketplace.json` in this repo is for development only (installing from a
   local copy); do not tell users to use it.
 
-## Known gap
+## Claude Code and bcode
 
-The `mt5` command's fallback after an update (`plugins/mt5/scripts/mt5`) searches only
-Claude Code's folder (`~/.claude/plugins`), not bcode's (`~/.local/share/bcode/plugins`).
-After updating with bcode, `mt5 link` fixes it until that fallback learns bcode's folder.
+- The `mt5` command finds the plugin after an update in Claude Code's folder
+  (`~/.claude/plugins`) or bcode's (`~/.local/share/bcode/plugins`), taking the most recently
+  installed copy.
+- Known gap: the unattended runner (`scripts/autotrade.sh`, `scripts/robots.py`) reads the plugin's
+  settings from Claude Code's `~/.claude/settings.json` (`pluginConfigs["mt5@..."]`) and runs
+  Claude strategies with the `claude` command. Where bcode keeps plugin settings is not handled yet.
