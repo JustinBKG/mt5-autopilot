@@ -37,24 +37,30 @@ remember() { mkdir -p "$DIR" && printf '%s\n' "$ROOT" >"$DIR/plugin-root"; }
 
 link() {
   remember
-  [ "${1:-}" = "--quiet" ] && return 0
+  # --quiet (each Claude Code start): refresh the launcher only where "mt5 link" already put one.
+  [ "${1:-}" = "--quiet" ] && [ ! -e "$BIN" ] && return 0
   mkdir -p "$(dirname "$BIN")"
   cat >"$BIN" <<'LAUNCHER'
 #!/usr/bin/env bash
-# The "mt5" command of the mt5-autopilot plugin, written by "mt5 link". It runs the plugin's
-# scripts/mt5 from wherever Claude Code or bcode keeps the plugin now (it moves with each update).
+# The "mt5" command of the mt5-autopilot plugin, written by "mt5 link". It runs the newest copy of
+# the plugin: the folder Claude Code last started it from, or a newer version installed since in
+# Claude Code's or bcode's plugin folder (an update takes effect without restarting anything).
 dir="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}"
-root="$(cat "$dir/plugin-root" 2>/dev/null)"
-if [ ! -x "$root/scripts/mt5" ]; then
-  # The most recently installed copy, in Claude Code's or bcode's plugin folder.
-  root="$(find "$HOME/.claude/plugins" "${XDG_DATA_HOME:-$HOME/.local/share}/bcode/plugins" \
-    -path '*/mt5/*' -name mt5 -path '*/scripts/*' -type f -printf '%T@ %h\n' 2>/dev/null \
-    | sort -n | tail -n 1 | cut -d' ' -f2- | sed 's#/scripts$##')"
-fi
+version() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/.claude-plugin/plugin.json" 2>/dev/null | head -n 1; }
+root=""; best=""
+while IFS= read -r r; do
+  [ -x "$r/scripts/mt5" ] || continue
+  v="$(version "$r")"
+  # Strictly newer only: on a tie the recorded folder (read first) stays.
+  if [ -z "$root" ] || [ "$(printf '%s\n%s\n' "$best" "$v" | sort -V | tail -n 1)" != "$best" ]; then root="$r"; best="$v"; fi
+done < <(cat "$dir/plugin-root" 2>/dev/null
+         find "$HOME/.claude/plugins" "${XDG_DATA_HOME:-$HOME/.local/share}/bcode/plugins" \
+           -path '*/mt5/*' -name mt5 -path '*/scripts/*' -type f 2>/dev/null | sed 's#/scripts/mt5$##')
 [ -x "$root/scripts/mt5" ] || { echo "mt5: the plugin was not found. In Claude Code or bcode: /plugin install mt5@bonkoungou, then /mt5:setup." >&2; exit 1; }
 exec "$root/scripts/mt5" "$@"
 LAUNCHER
   chmod +x "$BIN"
+  [ "${1:-}" = "--quiet" ] && return 0
   echo "The mt5 command is ready: $BIN"
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;

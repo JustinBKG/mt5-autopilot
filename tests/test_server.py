@@ -1110,28 +1110,47 @@ class Mt5Command(unittest.TestCase):
         self.assertEqual(recorded.read_text().strip(), str(ROOT / "plugins" / "mt5"))
         self.assertEqual(self.run_cli("where", program=launcher).stdout.strip(), str(ROOT / "plugins" / "mt5"))
 
+    def fake_copy(self, folder, version, name):
+        folder = Path(self.home.name, folder)
+        (folder / "scripts").mkdir(parents=True)
+        (folder / ".claude-plugin").mkdir()
+        (folder / ".claude-plugin/plugin.json").write_text(json.dumps({"name": "mt5", "version": version}, indent=2))
+        (folder / "scripts/mt5").write_text(f"#!/usr/bin/env bash\necho {name}-$1\n")
+        (folder / "scripts/mt5").chmod(0o755)
+        return folder
+
     def test_launcher_follows_an_update(self):
         self.run_cli("link")
         launcher = Path(self.home.name, ".local/bin/mt5")
+        recorded = Path(self.home.name, ".mt5-autotrade/plugin-root")
         # Claude Code moved the plugin to a new version folder: the recorded one is gone.
-        Path(self.home.name, ".mt5-autotrade/plugin-root").write_text("/gone/0.3.0\n")
-        moved = Path(self.home.name, ".claude/plugins/cache/mt5-autopilot/mt5/0.3.1")
-        (moved / "scripts").mkdir(parents=True)
-        (moved / "scripts/mt5").write_text("#!/usr/bin/env bash\necho moved-$1\n")
-        (moved / "scripts/mt5").chmod(0o755)
+        recorded.write_text("/gone/0.3.0\n")
+        self.fake_copy(".claude/plugins/cache/bonkoungou/mt5/0.3.1", "0.3.1", "moved")
+        self.assertEqual(self.run_cli("where", program=launcher).stdout.strip(), "moved-where")
+        # The recorded folder still exists, but a newer version was installed since (no restart):
+        # the newer one runs.
+        old = self.fake_copy(".claude/plugins/cache/bonkoungou/mt5/0.3.0", "0.3.0", "old")
+        recorded.write_text(f"{old}\n")
         self.assertEqual(self.run_cli("where", program=launcher).stdout.strip(), "moved-where")
         # Updated later with bcode: its newer copy wins.
-        newer = Path(self.home.name, ".local/share/bcode/plugins/cache/bonkoungou/mt5/0.6.0")
-        (newer / "scripts").mkdir(parents=True)
-        (newer / "scripts/mt5").write_text("#!/usr/bin/env bash\necho bcode-$1\n")
-        (newer / "scripts/mt5").chmod(0o755)
-        os.utime(moved / "scripts/mt5", (1, 1))
+        self.fake_copy(".local/share/bcode/plugins/cache/bonkoungou/mt5/0.10.0", "0.10.0", "bcode")
         self.assertEqual(self.run_cli("where", program=launcher).stdout.strip(), "bcode-where")
+        # Same version as the recorded folder (a development copy): the recorded one stays.
+        dev = self.fake_copy("dev/mt5", "0.10.0", "dev")
+        recorded.write_text(f"{dev}\n")
+        self.assertEqual(self.run_cli("where", program=launcher).stdout.strip(), "dev-where")
 
     def test_quiet_link_only_records(self):
         self.run_cli("link", "--quiet")
         self.assertTrue(Path(self.home.name, ".mt5-autotrade/plugin-root").exists())
         self.assertFalse(Path(self.home.name, ".local/bin/mt5").exists())
+        # Once linked, each start refreshes the launcher, silently.
+        self.run_cli("link")
+        launcher = Path(self.home.name, ".local/bin/mt5")
+        launcher.write_text("old launcher")
+        out = self.run_cli("link", "--quiet")
+        self.assertEqual(out.stdout, "")
+        self.assertIn("sort -V", launcher.read_text())
 
 
 class Manifests(unittest.TestCase):
