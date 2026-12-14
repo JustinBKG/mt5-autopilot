@@ -4,9 +4,11 @@
 #
 #   bash plugins/mt5/setup/install-ubuntu.sh
 #
-# Missing system packages (Wine, curl, Xvfb for a virtual screen, x11vnc to look at it) are
+# Missing system packages (curl, Xvfb for a virtual screen, x11vnc to look at it) and Wine are
 # installed with apt, which asks for your Linux password once; everything else needs no sudo.
-# It downloads only from Ubuntu's archive, MetaQuotes (MT5), the Python Software Foundation's
+# Wine comes from WineHQ (Wine's official builds): current MT5 versions hang, silently, on the older
+# Wine in Ubuntu's archive (9.0 on 24.04).
+# It downloads only from Ubuntu's archive, WineHQ (Wine), MetaQuotes (MT5), the Python Software Foundation's
 # official NuGet package (Python, checked against a pinned SHA-256) and PyPI (MetaTrader5, numpy). Works the same on a desktop PC and on a VPS with no screen.
 # It never asks for or stores your broker password: you log in inside MT5 afterwards.
 set -euo pipefail
@@ -20,7 +22,8 @@ MT5_URL="https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup
 PY_URL="https://www.nuget.org/api/v2/package/python/${PY_VERSION}"
 PY_SHA256="0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b8"
 
-export WINEPREFIX="$PREFIX" WINEARCH=win64 WINEDEBUG=-all
+# mscoree/mshtml off: Wine never stops to ask about installing Mono or Gecko on a screen nobody sees.
+export WINEPREFIX="$PREFIX" WINEARCH=win64 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 CURRENT="starting"
 step() { CURRENT="$*"; printf '\n==> %s\n' "$*"; }
 # Any failure: say where, and what to do. Every step skips what is already done, so running
@@ -43,15 +46,41 @@ and MT5 may open a window during the install: you can close it. It never asks fo
 broker password: that comes later, with "mt5 login".
 INTRO
 
+apt_install() { sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$@"; }
 missing=()
-command -v wine >/dev/null || missing+=(wine)
 command -v curl >/dev/null || missing+=(curl)
+command -v gpg >/dev/null || missing+=(gnupg)
 command -v Xvfb >/dev/null || missing+=(xvfb)
 command -v x11vnc >/dev/null || missing+=(x11vnc)
 if [ ${#missing[@]} -gt 0 ]; then
   step "System packages: ${missing[*]} (apt asks for your Linux password)"
   sudo apt-get update -q
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${missing[@]}"
+  apt_install "${missing[@]}"
+fi
+
+# Wine 10 or newer, from WineHQ. Older Wine (Ubuntu's 9.0) is replaced.
+wine_major() { wine --version 2>/dev/null | sed -n 's/^wine-\([0-9]*\).*/\1/p'; }
+upgraded_wine=""
+if [ "$(wine_major || true)" = "" ] || [ "$(wine_major)" -lt 10 ]; then
+  step "Wine from WineHQ (apt asks for your Linux password)"
+  . /etc/os-release
+  case "$ID" in ubuntu|debian) ;; *) ID=ubuntu ;; esac
+  old=()
+  for p in wine wine64 wine32:i386 libwine libwine:i386; do
+    dpkg -s "$p" >/dev/null 2>&1 && old+=("$p")
+  done
+  [ ${#old[@]} -gt 0 ] && sudo apt-get remove -y -q "${old[@]}"
+  sudo dpkg --add-architecture i386
+  sudo mkdir -pm755 /etc/apt/keyrings
+  curl -fsSL --proto '=https' https://dl.winehq.org/wine-builds/winehq.key \
+    | sudo gpg --dearmor --yes -o /etc/apt/keyrings/winehq-archive.key
+  sudo curl -fsSL --proto '=https' -o "/etc/apt/sources.list.d/winehq-$VERSION_CODENAME.sources" \
+    "https://dl.winehq.org/wine-builds/$ID/dists/$VERSION_CODENAME/winehq-$VERSION_CODENAME.sources"
+  sudo apt-get update -q
+  # The 32-bit copies of some libraries must match the 64-bit ones: finish any half-done setup.
+  apt_install --install-recommends winehq-stable || { sudo dpkg --configure -a; sudo apt-get -f install -y -q; }
+  [ "$(wine_major || echo 0)" -ge 10 ] || { CURRENT="Wine from WineHQ (it did not install)"; failed; trap - ERR; exit 1; }
+  upgraded_wine=1
 fi
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 # shellcheck source=../scripts/display.sh
@@ -59,9 +88,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/../scripts/display.sh"
 mt5_display   # Wine and the MT5 installer need a screen: the desktop, or a virtual one on a VPS
 
 step "Wine prefix at $PREFIX ($(wine --version))"
+# A prefix made by the old Wine has no 32-bit part, and the new Wine cannot use it ("could not load
+# kernel32.dll"). MT5 never ran in it (it hangs on that Wine), so it is set aside and made again.
+if [ -n "$upgraded_wine" ] && [ -d "$PREFIX/drive_c" ] && [ ! -f "$PREFIX/drive_c/windows/syswow64/kernel32.dll" ]; then
+  aside="$PREFIX.old-wine-$(date +%Y%m%d%H%M%S)"
+  mv "$PREFIX" "$aside"
+  echo "The Wine folder made by the old Wine is now $aside; a new one is made. Delete the old one: rm -rf \"$aside\""
+fi
 if [ ! -d "$PREFIX/drive_c" ]; then
-  # Without Wine's 32-bit part, wineboot warns about syswow64: harmless, MT5 and Python are 64-bit.
-  { WINEDLLOVERRIDES="mscoree,mshtml=" wineboot -u 2>&1 || true; } | grep -v -i 'syswow64' || true
+  wineboot -u 2>&1 | grep -v -i 'syswow64' || true
 fi
 wine reg add 'HKEY_CURRENT_USER\Software\Wine' /v Version /d win10 /f >/dev/null
 
@@ -75,7 +110,7 @@ if [ -z "$terminal" ]; then
   wineserver -w || true
   terminal="$(find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
 fi
-[ -n "$terminal" ] || { CURRENT="MetaTrader 5 (the installer finished but MT5 is not there)"; echo "MetaTrader 5 did not install. If it fails again: install WineHQ stable (https://wiki.winehq.org/Ubuntu), then run mt5 install again." >&2; failed; trap - ERR; exit 1; }
+[ -n "$terminal" ] || { CURRENT="MetaTrader 5 (the installer finished but MT5 is not there)"; echo "MetaTrader 5 did not install. Run mt5 install again; if it fails again, copy the lines above into Claude Code." >&2; failed; trap - ERR; exit 1; }
 echo "MT5: $terminal"
 
 step "Windows Python $PY_VERSION"
@@ -95,8 +130,8 @@ fi
 [ -f "$PREFIX/drive_c/Python312/python.exe" ] || { CURRENT="Windows Python (unpacked, but python.exe is not there)"; failed; trap - ERR; exit 1; }
 
 step "MetaTrader5 package"
-# numpy 2.3+ calls ucrtbase.dll functions (crealf) that Wine 9.0 lacks, so MetaTrader5 crashes on import.
-# numpy 1.26 works with MetaTrader5 and Wine 9.0.
+# numpy 2.3+ calls ucrtbase.dll functions (crealf) that older Wine lacks, so MetaTrader5 crashes on import.
+# numpy 1.26 works with MetaTrader5 on every Wine.
 wine 'C:\Python312\python.exe' -m pip install --disable-pip-version-check --no-warn-script-location --no-cache-dir --upgrade MetaTrader5 'numpy<2'
 wine 'C:\Python312\python.exe' -c "import MetaTrader5 as m; print('MetaTrader5', m.__version__)"
 

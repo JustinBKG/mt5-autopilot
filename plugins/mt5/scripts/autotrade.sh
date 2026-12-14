@@ -80,7 +80,7 @@ AFTER_CLOSE=60   # seconds after the close
 broker_offset() {
   local cache="$DIR/broker-offset" off
   if [ -f "$cache" ] && [ -n "$(find "$cache" -mmin -1440 2>/dev/null)" ]; then cat "$cache"; return; fi
-  off="$(WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all timeout 60 wine 'C:\Python312\python.exe' -c "
+  off="$(WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}" timeout 60 wine 'C:\Python312\python.exe' -c "
 import MetaTrader5 as m, time
 best = None
 if m.initialize(timeout=15000):

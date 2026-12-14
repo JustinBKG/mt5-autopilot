@@ -268,7 +268,7 @@ strategies. Robots need no AI at all once built.
 | `NOT_LOGGED_IN` | `mt5 login` |
 | `SYMBOL_NOT_FOUND` | Use `list_symbols`: brokers often add suffixes (`EURUSDm`) |
 | MT5 stays grey and does not answer | A background installer (Microsoft WebView2) can hang under Wine; close MT5, then `mt5 start` again |
-| The MT5 or Python installer fails under Wine | Install WineHQ stable instead of Ubuntu's Wine, and run `mt5 install` again |
+| `mt5 install` fails | Run it again: it continues where it stopped. It installs Wine from WineHQ by itself (MT5 hangs on Ubuntu's older Wine) |
 | `mt5: command not found` | Open a new terminal after `/mt5:setup`, or run `~/.local/bin/mt5` |
 
 ## Development

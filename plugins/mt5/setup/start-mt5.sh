@@ -3,7 +3,8 @@
 # otherwise on a virtual screen (see scripts/display.sh). Extra arguments go to MT5,
 # for example /config:<file> (setup/login-mt5.sh uses that).
 set -euo pipefail
-export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all
+# mscoree/mshtml off: after a Wine update, Wine never waits for a "install Mono?" click nobody sees.
+export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 # shellcheck source=../scripts/display.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../scripts/display.sh"
 terminal="$(find "$WINEPREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"

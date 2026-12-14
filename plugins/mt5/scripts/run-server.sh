@@ -8,7 +8,7 @@
 #   MT5_AUTOTRADE_DIR  folder of the unattended runner, holding the STOP file (default: ~/.mt5-autotrade)
 set -euo pipefail
 
-export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}"
+export WINEPREFIX="${MT5_WINEPREFIX:-$HOME/.mt5}" WINEDLLOVERRIDES="mscoree,mshtml=${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 export WINEDEBUG=-all
 
 server="$(realpath "$(dirname "${BASH_SOURCE[0]}")/../server/mt5_server.py")"
