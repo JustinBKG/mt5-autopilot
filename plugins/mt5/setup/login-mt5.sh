@@ -89,6 +89,12 @@ done
 
 cleanup
 echo "MT5 did not log in to $login on $server."
+# MT5 writes its journal (logs/) within seconds of starting: none means it never really started.
+if ! ls "$(dirname "$terminal")"/logs/*.log >/dev/null 2>&1; then
+  echo "MT5 itself did not start (it wrote no journal), so the login details were never tried."
+  echo "Run \"mt5 install\" again: it repairs Wine and MT5. Then mt5 login again."
+  exit 1
+fi
 echo "Most often the server is wrong: an account exists on ONE server only (Exness-MT5Trial9 is not"
 echo "Exness-MT5Trial8 or Exness-MT5Real19). Copy it from your broker's page, then check the password."
 echo "To see MT5's screen and its message: mt5 screen"
