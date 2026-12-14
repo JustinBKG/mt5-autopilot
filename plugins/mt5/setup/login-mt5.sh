@@ -8,11 +8,11 @@
 # never stores it). A fresh MT5 knows only MetaQuotes' servers: if it never reached yours, the
 # broker is searched first (File > Open an Account), so MT5 learns its servers.
 #   - Virtual screen (VPS): MT5's own Login window is filled in with "Save password" ticked
-#     (setup/mt5-screen.py), so MT5 keeps the password itself and logs in again after every restart.
-#     The password goes from here straight into that window, never into a file.
+#     (setup/mt5-screen.py). The password goes from here straight into that window, never into a file.
 #   - Desktop: MT5 starts with a start-up file holding the login (readable only by you, deleted as
-#     soon as MT5 has read it). MT5 uses that password once: tick "Save password" in MT5 to keep it.
-# It also turns on Algo Trading.
+#     soon as MT5 has read it).
+# Then it writes the account, the server and Algo Trading into MT5's settings, restarts MT5 and
+# checks that MT5 logs in again by itself, as it must after every restart.
 #
 # Your password goes only to MT5, never to Claude: do not paste it into a Claude chat.
 set -euo pipefail
@@ -126,6 +126,70 @@ if m.initialize(timeout=20000):
 " </dev/null 2>/dev/null | tr -d '\r' | tail -n 1
 }
 
+# MT5 started with a start-up file (/config:) saves the password ("Save password"), but not which
+# account to log in to at start, nor Algo Trading: it never writes its own settings in that mode.
+# So: close MT5 properly, write them into its settings (Config/common.ini), start it normally,
+# and check that it logs in by itself, as it will after every restart.
+set_common_ini() {
+  python3 -I - "$mt5_dir/Config/common.ini" "$login" "$server" <<'PY'
+import os, sys
+path, login, server = sys.argv[1:]
+want = {"Common": {"Login": login, "Server": server}, "Experts": {"Enabled": "1", "AllowLiveTrading": "1"}}
+lines = open(path, "rb").read().decode("utf-16").replace("\r", "").rstrip("\n").split("\n") if os.path.exists(path) else []
+out, section, done = [], None, set()
+def finish(section):
+    for key, value in want.get(section, {}).items():
+        if (section, key) not in done:
+            out.append(f"{key}={value}")
+            done.add((section, key))
+for line in lines:
+    if line.startswith("[") and line.rstrip().endswith("]"):
+        finish(section)
+        section = line.strip()[1:-1]
+    elif "=" in line and section in want and line.split("=", 1)[0] in want[section]:
+        key = line.split("=", 1)[0]
+        line = f"{key}={want[section][key]}"
+        done.add((section, key))
+    out.append(line)
+finish(section)
+for name in want:
+    if any((name, k) not in done for k in want[name]):
+        out.append(f"[{name}]")
+        finish(name)
+open(path, "wb").write(("\r\n".join(out) + "\r\n").encode("utf-16"))
+PY
+}
+keep_login_and_check() {
+  echo "Checking that MT5 logs in again by itself after a restart (about a minute)..."
+  bash "$HERE/stop-mt5.sh"
+  set_common_ini
+  bash "$HERE/start-mt5.sh" >/dev/null
+  for _ in $(seq 1 12); do
+    sleep 10
+    got="$(logged_in_as || true)"
+    if [ "${got%% *}" = "$login" ]; then
+      read -r _ _ algo <<<"$got"
+      echo "It does: MT5 keeps the password itself and logs in again by itself after a restart."
+      if [ "$algo" = 1 ]; then echo "Algo Trading: on."; else echo "Algo Trading is OFF: turn it on in MT5 (mt5 screen), or run mt5 login again."; fi
+      cat <<NEXT
+
+Next, in Claude Code (restart it first if it says SETUP_NEEDED):
+  /mt5:status       your account, demo or LIVE, and balance
+Then, to let Claude trade: /plugin -> mt5 -> configure -> allow_trading (each trade still asks you).
+NEXT
+      exit 0
+    fi
+  done
+  echo "After a restart, MT5 did not log in by itself: it did not keep the password."
+  if [ -n "$on_virtual" ]; then
+    echo "Run \"mt5 screen\" and, in MT5's Login window, type your password, tick \"Save password\", OK."
+  else
+    echo "In MT5's Login window, type your password, tick \"Save password\", OK"
+    echo "(no window: File > Login to Trade Account)."
+  fi
+  exit 1
+}
+
 journal_mark
 for attempt in 1 2; do
   echo "Starting MT5 and logging in (attempt $attempt of 2, up to 2 minutes)..."
@@ -141,23 +205,9 @@ for attempt in 1 2; do
     got="$(logged_in_as || true)"
     if [ "${got%% *}" = "$login" ]; then
       cleanup
-      read -r _ got_server algo <<<"$got"
+      read -r _ got_server _ <<<"$got"
       echo "Logged in: account $login on $got_server."
-      if [ "$algo" = 1 ]; then echo "Algo Trading: on."; else echo "Algo Trading is OFF: run mt5 login again, or turn it on in MT5 (mt5 screen)."; fi
-      if [ -n "$on_virtual" ]; then
-        echo "MT5 keeps the password itself (\"Save password\") and logs in again by itself after a restart."
-      else
-        echo "The start-up file with your password has been deleted."
-        echo "So that MT5 logs in again by itself after a restart, tick \"Save password\" once: in MT5,"
-        echo "File > Login to Trade Account, type your password, tick \"Save password\", OK."
-      fi
-      cat <<NEXT
-
-Next, in Claude Code (restart it first if it says SETUP_NEEDED):
-  /mt5:status       your account, demo or LIVE, and balance
-Then, to let Claude trade: /plugin -> mt5 -> configure -> allow_trading (each trade still asks you).
-NEXT
-      exit 0
+      keep_login_and_check
     fi
     # MT5 already refused this login (wrong password, account or server): no point waiting.
     journal_since "$mark_file" "$mark_offset" | grep -F "'$login'" | grep -qi 'authorization.*failed' && break 2

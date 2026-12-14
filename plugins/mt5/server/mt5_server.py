@@ -29,7 +29,7 @@ import library  # the strategy library, next to this file
 import robots   # compiling and backtesting robot strategies
 
 SERVER_NAME = "mt5"
-SERVER_VERSION = "0.5.3"
+SERVER_VERSION = "0.5.4"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 ENVIRONMENTS = {0: "demo", 1: "contest", 2: "live"}

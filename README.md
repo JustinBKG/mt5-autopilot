@@ -34,9 +34,9 @@ your broker (a **demo** account to start).
    package (it asks your Linux password once for system packages; 5–10 minutes).
 4. **In a terminal**: `mt5 login`. Type your account number, the **server exactly as your broker
    shows it** (e.g. `Exness-MT5Trial9`) and your password. MT5 logs in and turns on Algo Trading.
-   On a VPS it does everything itself: it finds your broker's servers in MT5 and logs in through MT5's
-   own Login window with "Save password", so MT5 logs in again after every restart. On a PC, it tells
-   you the one or two clicks to do in MT5. Type the password **only there**, never in a chat.
+   It then restarts MT5 once and checks that MT5 logs in again by itself, as it must after every
+   restart. On a VPS it does everything itself, even finding your broker's servers in a new MT5; on a
+   PC, it tells you the clicks if one is needed. Type the password **only there**, never in a chat.
 5. **In Claude Code**: `/mt5:status`. You see your account, demo or LIVE, and balance.
 6. **To trade with Claude**: `/plugin` → **mt5** → **configure** → `allow_trading` on. Then ask, for
    example, *"buy 0.01 EURUSD with a 20 pip stop"*: Claude previews the order and asks you first.
@@ -270,7 +270,7 @@ strategies. Robots need no AI at all once built.
 | `MT5_NOT_CONNECTED` (IPC timeout) | MT5 is closed, or a window inside MT5 waits for an answer (for example "Open an account"): `mt5 start`, or look with `mt5 screen` |
 | `mt5 login` fails, or MT5 says "Invalid account" | It shows MT5's own message. "Invalid account": the password, the account number or the server is wrong; an account exists on one server only, so copy the server exactly from your broker's page |
 | `mt5 login` says MT5 does not know the server | A new MT5 knows only MetaQuotes' servers. In MT5 (`mt5 screen` on a VPS): File > Open an Account, type your broker's name, "Find your company", then Cancel. Then `mt5 login` again |
-| MT5 is logged out after a restart | Its password was not saved: `mt5 login` again (it ticks "Save password"). On a PC: File > Login to Trade Account, tick "Save password" |
+| MT5 is logged out after a restart | `mt5 login` again: it ends by checking that MT5 logs in by itself after a restart |
 | MT5 stops by itself while starting (VPS) | Too little memory: add swap (`mt5 install` offers it), or use a VPS with more RAM |
 | `NOT_LOGGED_IN` | `mt5 login` |
 | `SYMBOL_NOT_FOUND` | Use `list_symbols`: brokers often add suffixes (`EURUSDm`) |
@@ -302,13 +302,16 @@ claude --plugin-dir ./plugins/mt5          # try without installing
 - **0.5.2**: `mt5 install` works without Wine's 32-bit part (common on a VPS):
   Windows Python comes from the PSF's 64-bit NuGet package, checked against a pinned hash; the
   `mt5` command runs the newest installed version right after an update.
-- **0.5.3** (this version): tested end to end on a fresh 1 GB Ubuntu 24.04 VPS. `mt5 install` takes
+- **0.5.3**: tested end to end on a fresh 1 GB Ubuntu 24.04 VPS. `mt5 install` takes
   Wine 11 from WineHQ (MT5 hangs on Ubuntu's Wine 9) and runs MT5's installer under a private Wine 10
   copy, deleted afterwards (the installer refuses Wine 11); it checks memory and disk and offers swap.
   Wine never waits on its hidden "install Mono" prompt. `mt5 login` finds the broker's servers in a
   new MT5 and, on a VPS, logs in through MT5's own window with "Save password", so MT5 logs in again
   after a restart; when it fails, it shows MT5's own reason. MT5 is closed properly (like File > Exit)
   instead of being killed when the plugin restarts it.
+- **0.5.4** (this version): after `mt5 login`, MT5 really logs in again by itself after a restart.
+  MT5 kept the password but not which account to log in to at start: `mt5 login` now writes the
+  account, the server and Algo Trading into MT5's settings, restarts MT5 and checks it.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.
