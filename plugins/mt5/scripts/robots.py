@@ -146,14 +146,8 @@ def write_files(folder, robots):
 
 
 def restart_mt5(folder):
-    pattern = "MetaTrader 5.terminal64\\.exe"
-    subprocess.run(["pkill", "-f", pattern], check=False)
-    for _ in range(20):
-        if subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode != 0:
-            break
-        time.sleep(1)
-    else:
-        subprocess.run(["pkill", "-9", "-f", pattern], check=False)
+    # Closed properly (like File > Exit), so MT5 saves its settings; killed only if it hangs.
+    subprocess.run(["bash", os.path.join(HERE, "..", "setup", "stop-mt5.sh")], check=False)
     return subprocess.run(["bash", os.path.join(HERE, "..", "setup", "start-mt5.sh")], capture_output=True, text=True).returncode
 
 

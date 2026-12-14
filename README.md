@@ -33,8 +33,10 @@ your broker (a **demo** account to start).
 3. **In a terminal**: `mt5 install`. It installs Wine, MT5, Windows Python and the MetaTrader5
    package (it asks your Linux password once for system packages; 5–10 minutes).
 4. **In a terminal**: `mt5 login`. Type your account number, the **server exactly as your broker
-   shows it** (e.g. `Exness-MT5Trial9`) and your password. MT5 logs in, keeps the password, and turns
-   on Algo Trading. No clicking, no screen needed. Type the password **only there**, never in a chat.
+   shows it** (e.g. `Exness-MT5Trial9`) and your password. MT5 logs in and turns on Algo Trading.
+   On a VPS it does everything itself: it finds your broker's servers in MT5 and logs in through MT5's
+   own Login window with "Save password", so MT5 logs in again after every restart. On a PC, it tells
+   you the one or two clicks to do in MT5. Type the password **only there**, never in a chat.
 5. **In Claude Code**: `/mt5:status`. You see your account, demo or LIVE, and balance.
 6. **To trade with Claude**: `/plugin` → **mt5** → **configure** → `allow_trading` on. Then ask, for
    example, *"buy 0.01 EURUSD with a 20 pip stop"*: Claude previews the order and asks you first.
@@ -221,6 +223,8 @@ The same steps work on both:
   once on the VPS (run `claude`). To look at MT5's screen: `mt5 screen`, then follow the two lines it
   prints (an SSH tunnel and a VNC viewer on `localhost:5900`). The screen is shared on the VPS only,
   never on the internet.
+  Memory: at least 2 GB of RAM, or RAM plus swap; with less, Linux stops MT5 in the middle of its start.
+  `mt5 install` offers to add swap when the VPS has too little. 4 GB of RAM is comfortable.
 - `MT5_SCREEN=virtual` or `MT5_SCREEN=desktop` overrides the choice.
 
 ## Other AI agents
@@ -264,7 +268,10 @@ strategies. Robots need no AI at all once built.
 |---|---|
 | `/mcp` shows mt5 failed | Run `bash "$(mt5 where)/scripts/run-server.sh"` in a terminal: it prints what is missing |
 | `MT5_NOT_CONNECTED` (IPC timeout) | MT5 is closed, or a window inside MT5 waits for an answer (for example "Open an account"): `mt5 start`, or look with `mt5 screen` |
-| `mt5 login` fails, or MT5 says "Invalid account" | The server name is wrong in most cases: an account exists on one server only. Copy it exactly from your broker's page |
+| `mt5 login` fails, or MT5 says "Invalid account" | It shows MT5's own message. "Invalid account": the password, the account number or the server is wrong; an account exists on one server only, so copy the server exactly from your broker's page |
+| `mt5 login` says MT5 does not know the server | A new MT5 knows only MetaQuotes' servers. In MT5 (`mt5 screen` on a VPS): File > Open an Account, type your broker's name, "Find your company", then Cancel. Then `mt5 login` again |
+| MT5 is logged out after a restart | Its password was not saved: `mt5 login` again (it ticks "Save password"). On a PC: File > Login to Trade Account, tick "Save password" |
+| MT5 stops by itself while starting (VPS) | Too little memory: add swap (`mt5 install` offers it), or use a VPS with more RAM |
 | `NOT_LOGGED_IN` | `mt5 login` |
 | `SYMBOL_NOT_FOUND` | Use `list_symbols`: brokers often add suffixes (`EURUSDm`) |
 | MT5 stays grey and does not answer | A background installer (Microsoft WebView2) can hang under Wine; close MT5, then `mt5 start` again |
@@ -292,9 +299,16 @@ claude --plugin-dir ./plugins/mt5          # try without installing
 - **0.5.1**: on a VPS whose boot target is graphical but has no display manager, MT5
   uses the virtual screen instead of waiting for a desktop login; the `mt5` command also finds the
   plugin in bcode's folder.
-- **0.5.2** (this version): `mt5 install` works without Wine's 32-bit part (common on a VPS):
+- **0.5.2**: `mt5 install` works without Wine's 32-bit part (common on a VPS):
   Windows Python comes from the PSF's 64-bit NuGet package, checked against a pinned hash; the
   `mt5` command runs the newest installed version right after an update.
+- **0.5.3** (this version): tested end to end on a fresh 1 GB Ubuntu 24.04 VPS. `mt5 install` takes
+  Wine 11 from WineHQ (MT5 hangs on Ubuntu's Wine 9) and runs MT5's installer under a private Wine 10
+  copy, deleted afterwards (the installer refuses Wine 11); it checks memory and disk and offers swap.
+  Wine never waits on its hidden "install Mono" prompt. `mt5 login` finds the broker's servers in a
+  new MT5 and, on a VPS, logs in through MT5's own window with "Save password", so MT5 logs in again
+  after a restart; when it fails, it shows MT5's own reason. MT5 is closed properly (like File > Exit)
+  instead of being killed when the plugin restarts it.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.

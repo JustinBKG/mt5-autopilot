@@ -4,10 +4,15 @@
 #
 #   mt5 login      (or: bash plugins/mt5/setup/login-mt5.sh)
 #
-# It asks for the login, server and password here (the password is not shown or stored by this
-# script), writes them to MT5's start-up file (readable only by you), restarts MT5 with it, and
-# deletes the file as soon as MT5 has read it. MT5 itself then keeps the password ("Save password")
-# and logs in again by itself after a restart. It also turns on Algo Trading.
+# It asks for the login, server and password here (the password is not shown, and this script
+# never stores it). A fresh MT5 knows only MetaQuotes' servers: if it never reached yours, the
+# broker is searched first (File > Open an Account), so MT5 learns its servers.
+#   - Virtual screen (VPS): MT5's own Login window is filled in with "Save password" ticked
+#     (setup/mt5-screen.py), so MT5 keeps the password itself and logs in again after every restart.
+#     The password goes from here straight into that window, never into a file.
+#   - Desktop: MT5 starts with a start-up file holding the login (readable only by you, deleted as
+#     soon as MT5 has read it). MT5 uses that password once: tick "Save password" in MT5 to keep it.
+# It also turns on Algo Trading.
 #
 # Your password goes only to MT5, never to Claude: do not paste it into a Claude chat.
 set -euo pipefail
@@ -34,6 +39,63 @@ if [[ "${server,,}" =~ real|live ]]; then
   read -rp "\"$server\" looks like a REAL-MONEY server. Continue? [y/N] " yes
   [[ "${yes,,}" == y* ]] || { echo "Stopped. Run mt5 login again with the demo server."; exit 1; }
 fi
+
+mt5_dir="$(dirname "$terminal")"
+# MT5's journal since a point: the newest file, from a byte offset.
+# Sets mark_file and mark_offset: where MT5's journal ends now.
+journal_mark() { mark_file="$(ls -t "$mt5_dir"/logs/*.log 2>/dev/null | head -n 1)"; mark_offset="$(stat -c %s "$mark_file" 2>/dev/null || echo 0)"; }
+journal_since() {  # <file> <offset>: lines written after the mark (a new day's file: all of it)
+  python3 -I - "$mt5_dir/logs" "$1" "$2" <<'PY'
+import glob, os, sys
+logs, mark, offset = sys.argv[1], sys.argv[2], int(sys.argv[3])
+newest = max(glob.glob(os.path.join(logs, "*.log")), key=os.path.getmtime, default=None)
+if newest:
+    data = open(newest, "rb").read()
+    if os.path.abspath(newest) == os.path.abspath(mark):
+        data = data[offset - offset % 2:]
+    print(data.decode("utf-16-le", "replace").replace("\r", "").lstrip("\ufeff"))
+PY
+}
+# Has this MT5 ever reached this server? (Then it knows the server's address.)
+server_known() {
+  python3 -I - "$mt5_dir/logs" "$server" <<'PY'
+import glob, os, sys
+for f in glob.glob(os.path.join(sys.argv[1], "*.log")):
+    text = open(f, "rb").read().decode("utf-16-le", "replace")
+    if f"authorized on {sys.argv[2]}" in text or f"authorization on {sys.argv[2]}" in text:
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# A fresh MT5 knows only MetaQuotes' servers and silently ignores a login on any other broker's.
+# It learns a broker's servers from the search in File > Open an Account.
+broker="${server%%-*}"
+# shellcheck source=../scripts/display.sh
+source "$HERE/../scripts/display.sh"
+mt5_display || true
+# On the virtual screen (a VPS), the plugin clicks in MT5 itself; on a desktop, you do.
+on_virtual=""; [ "${DISPLAY:-}" = "${MT5_VIRTUAL_DISPLAY:-:99}" ] && on_virtual=1
+if ! server_known; then
+  if ! pgrep -f 'MetaTrader 5.terminal64\.exe' >/dev/null; then bash "$HERE/start-mt5.sh" >/dev/null; fi
+  if [ -n "$on_virtual" ]; then
+    echo "MT5 does not know $broker's servers yet: searching for \"$broker\" in MT5 (under a minute)..."
+    if ! python3 -I "$HERE/mt5-screen.py" find-broker "$DISPLAY" "$broker" "$mt5_dir/Config/servers.dat"; then
+      echo "That search did not work. Do it yourself once: run \"mt5 screen\", and in MT5 click"
+      echo "File > Open an Account, type your broker's name, click \"Find your company\", then Cancel."
+      echo "Then run mt5 login again."
+      exit 1
+    fi
+  else
+    cat <<SEARCH
+MT5 may not know $broker's servers yet. In MT5, on your screen:
+  File > Open an Account, type "$broker" (or your broker's name), click "Find your company",
+  wait for the list, then click Cancel.
+SEARCH
+    read -rp "Press Enter when done. " _
+  fi
+fi
+
 read -rsp "Password (not shown): " password; echo
 [ -n "$password" ] || { echo "No password given."; exit 1; }
 [[ "$password" != *$'\n'* && "$password" != *$'\r'* ]] || { echo "The password cannot contain a line break."; exit 1; }
@@ -42,15 +104,17 @@ ini="$WINEPREFIX/drive_c/mt5-login.ini"
 cleanup() { rm -f "$ini"; }
 trap cleanup EXIT
 umask 077
-printf '[Common]\r\nLogin=%s\r\nPassword=%s\r\nServer=%s\r\nKeepPrivate=1\r\nNewsEnable=0\r\n[Experts]\r\nEnabled=1\r\nAllowLiveTrading=1\r\nAllowDllImport=0\r\nAccount=0\r\nProfile=0\r\n' \
-  "$login" "$password" "$server" >"$ini"
-unset password
-
-stop_mt5() {
-  pkill -f 'MetaTrader 5.terminal64\.exe' 2>/dev/null || true
-  for _ in $(seq 1 20); do pgrep -f 'MetaTrader 5.terminal64\.exe' >/dev/null || return 0; sleep 1; done
-  pkill -9 -f 'MetaTrader 5.terminal64\.exe' 2>/dev/null || true
-}
+experts='[Experts]\r\nEnabled=1\r\nAllowLiveTrading=1\r\nAllowDllImport=0\r\nAccount=0\r\nProfile=0\r\n'
+if [ -n "$on_virtual" ]; then
+  # Only Algo Trading in the start-up file. The login goes through MT5's own Login window with
+  # "Save password" ticked: a password in a start-up file is used once and never kept, so MT5
+  # would come back logged out after every restart. The password is never written to a file.
+  printf "$experts" >"$ini"
+else
+  printf "[Common]\r\nLogin=%s\r\nPassword=%s\r\nServer=%s\r\nKeepPrivate=1\r\nNewsEnable=0\r\n$experts" \
+    "$login" "$password" "$server" >"$ini"
+  unset password
+fi
 
 # What MT5 reports through the MetaTrader5 package: "<login> <server> <algo trading 0/1>", or nothing.
 logged_in_as() {
@@ -62,10 +126,16 @@ if m.initialize(timeout=20000):
 " </dev/null 2>/dev/null | tr -d '\r' | tail -n 1
 }
 
+journal_mark
 for attempt in 1 2; do
   echo "Starting MT5 and logging in (attempt $attempt of 2, up to 2 minutes)..."
-  stop_mt5
+  bash "$HERE/stop-mt5.sh"
   bash "$HERE/start-mt5.sh" "/config:C:\\mt5-login.ini" >/dev/null
+  if [ -n "$on_virtual" ] && ! printf '%s\n' "$password" | python3 -I "$HERE/mt5-screen.py" login "$DISPLAY" "$login" "$server"; then
+    echo "Could not fill in MT5's Login window. Do it yourself once: run \"mt5 screen\", and in MT5 click"
+    echo "File > Login to Trade Account, fill it in, tick \"Save password\", OK."
+    exit 1
+  fi
   for _ in $(seq 1 12); do
     sleep 10
     got="$(logged_in_as || true)"
@@ -74,7 +144,13 @@ for attempt in 1 2; do
       read -r _ got_server algo <<<"$got"
       echo "Logged in: account $login on $got_server."
       if [ "$algo" = 1 ]; then echo "Algo Trading: on."; else echo "Algo Trading is OFF: run mt5 login again, or turn it on in MT5 (mt5 screen)."; fi
-      echo "The start-up file with your password has been deleted. MT5 keeps the login and logs in again by itself."
+      if [ -n "$on_virtual" ]; then
+        echo "MT5 keeps the password itself (\"Save password\") and logs in again by itself after a restart."
+      else
+        echo "The start-up file with your password has been deleted."
+        echo "So that MT5 logs in again by itself after a restart, tick \"Save password\" once: in MT5,"
+        echo "File > Login to Trade Account, type your password, tick \"Save password\", OK."
+      fi
       cat <<NEXT
 
 Next, in Claude Code (restart it first if it says SETUP_NEEDED):
@@ -83,12 +159,35 @@ Then, to let Claude trade: /plugin -> mt5 -> configure -> allow_trading (each tr
 NEXT
       exit 0
     fi
+    # MT5 already refused this login (wrong password, account or server): no point waiting.
+    journal_since "$mark_file" "$mark_offset" | grep -F "'$login'" | grep -qi 'authorization.*failed' && break 2
   done
   echo "Not logged in yet (MT5 may have restarted itself for an update)."
 done
 
 cleanup
 echo "MT5 did not log in to $login on $server."
+# What MT5 itself said about this account since the first attempt.
+said="$(journal_since "$mark_file" "$mark_offset" | grep -F "'$login'" | grep -i 'authoriz' | tail -n 1 | cut -f 5- || true)"
+if [ -n "$said" ]; then
+  echo "MT5 says: $said"
+  case "$said" in
+    *"Invalid account"*) echo "The password, the account number or the server is wrong (check all three on your broker's page)." ;;
+  esac
+  echo "To see MT5's screen: mt5 screen"
+  exit 1
+fi
+if pgrep -f 'MetaTrader 5.terminal64\.exe' >/dev/null && ls "$mt5_dir"/logs/*.log >/dev/null 2>&1; then
+  echo "MT5 runs but never tried to reach $server: it does not know that server. Check its exact"
+  echo "name on your broker's page. If it is right, run \"mt5 screen\" and in MT5 click File > Open an"
+  echo "Account, type your broker's name, click \"Find your company\", then Cancel; then mt5 login again."
+  exit 1
+fi
+if ls "$mt5_dir"/logs/*.log >/dev/null 2>&1 && ! pgrep -f 'MetaTrader 5.terminal64\.exe' >/dev/null; then
+  echo "MT5 stopped by itself. On a small server this is usually memory: \"free -h\" shows it."
+  echo "Add swap (mt5 install offers it) or more memory, then mt5 login again."
+  exit 1
+fi
 # MT5 writes its journal (logs/) within seconds of starting: none means it never really started.
 if ! ls "$(dirname "$terminal")"/logs/*.log >/dev/null 2>&1; then
   echo "MT5 itself did not start (it wrote no journal), so the login details were never tried."

@@ -5,11 +5,17 @@
 #   bash plugins/mt5/setup/install-ubuntu.sh
 #
 # Missing system packages (curl, Xvfb for a virtual screen, x11vnc to look at it) and Wine are
-# installed with apt, which asks for your Linux password once; everything else needs no sudo.
-# Wine comes from WineHQ (Wine's official builds): current MT5 versions hang, silently, on the older
-# Wine in Ubuntu's archive (9.0 on 24.04).
-# It downloads only from Ubuntu's archive, WineHQ (Wine), MetaQuotes (MT5), the Python Software Foundation's
-# official NuGet package (Python, checked against a pinned SHA-256) and PyPI (MetaTrader5, numpy). Works the same on a desktop PC and on a VPS with no screen.
+# installed with apt, which asks for your Linux password; everything else needs no sudo.
+#
+# Wine: current MT5 (build 6380 and later) runs only on Wine 11 or newer, from WineHQ (Wine's
+# official builds); it hangs on Ubuntu's Wine 9.0 and says "A debugger has been found" on Wine 10.
+# But MT5's INSTALLER says "A debugger has been found" on Wine 11. So the installer runs once with a
+# private copy of WineHQ's Wine 10 (64-bit part, unpacked in a temporary folder, no sudo), in a
+# temporary Wine folder, and the installed MT5 is copied into yours, where Wine 11 runs it.
+#
+# It downloads only from Ubuntu's archive, WineHQ (Wine), MetaQuotes (MT5), the Python Software
+# Foundation's official NuGet package (Python, checked against a pinned SHA-256) and PyPI
+# (MetaTrader5, numpy). Works the same on a desktop PC and on a VPS with no screen.
 # It never asks for or stores your broker password: you log in inside MT5 afterwards.
 set -euo pipefail
 
@@ -46,7 +52,12 @@ and MT5 may open a window during the install: you can close it. It never asks fo
 broker password: that comes later, with "mt5 login".
 INTRO
 
-apt_install() { sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$@"; }
+# --force-overwrite: going from WineHQ 10 to 11, a file moves between two WineHQ packages.
+apt_install() { sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-overwrite "$@"; }
+. /etc/os-release
+case "$ID" in ubuntu|debian) ;; *) ID=ubuntu ;; esac
+WINE_FOR_INSTALLER="10.0.0.0~$VERSION_CODENAME-1"
+mt5_installed() { find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1; }
 missing=()
 command -v curl >/dev/null || missing+=(curl)
 command -v gpg >/dev/null || missing+=(gnupg)
@@ -58,18 +69,33 @@ if [ ${#missing[@]} -gt 0 ]; then
   apt_install "${missing[@]}"
 fi
 
-# Wine 10 or newer, from WineHQ. Older Wine (Ubuntu's 9.0) is replaced.
-wine_major() { wine --version 2>/dev/null | sed -n 's/^wine-\([0-9]*\).*/\1/p'; }
-upgraded_wine=""
-if [ "$(wine_major || true)" = "" ] || [ "$(wine_major)" -lt 10 ]; then
-  step "Wine from WineHQ (apt asks for your Linux password)"
-  . /etc/os-release
-  case "$ID" in ubuntu|debian) ;; *) ID=ubuntu ;; esac
-  old=()
-  for p in wine wine64 wine32:i386 libwine libwine:i386; do
-    dpkg -s "$p" >/dev/null 2>&1 && old+=("$p")
-  done
-  [ ${#old[@]} -gt 0 ] && sudo apt-get remove -y -q "${old[@]}"
+# Memory: MT5 alone needs most of 1 GB. Without swap, Linux kills it while it starts.
+mem_mb=$(awk '/^MemTotal/ {print int($2/1024)}' /proc/meminfo)
+swap_mb=$(awk '/^SwapTotal/ {print int($2/1024)}' /proc/meminfo)
+if [ "$mem_mb" -lt 1900 ] && [ "$swap_mb" -lt 1000 ]; then
+  step "Memory: $mem_mb MB and no swap"
+  echo "MT5 needs about 2 GB. With less, Linux stops it while it starts (MT5 just vanishes)."
+  echo "Swap (2 GB of disk used as backup memory) avoids that; 4 GB of memory is better for running for days."
+  if [ ! -e /swapfile ] && [ -t 0 ]; then
+    read -rp "Add 2 GB of swap now (asks your Linux password)? [Y/n] " answer
+    if [[ ! "${answer,,}" =~ ^n ]]; then
+      sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null && sudo swapon /swapfile
+      grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+      echo "Swap: $(awk '/^SwapTotal/ {print int($2/1024)}' /proc/meminfo) MB"
+    fi
+  else
+    echo "To add it: sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab"
+  fi
+fi
+
+# Disk: a first install needs about 2.5 GB for a while (MT5, Python, the temporary Wine 10).
+if [ -z "$(mt5_installed)" ] && [ "$(df --output=avail -m "$HOME" | tail -n 1)" -lt 2500 ]; then
+  CURRENT="free disk space (about 2.5 GB is needed in $HOME; df -h shows what is free)"; failed; trap - ERR; exit 1
+fi
+
+# WineHQ's package list in apt (needs the Linux password).
+winehq_repo() {
+  [ -f "/etc/apt/sources.list.d/winehq-$VERSION_CODENAME.sources" ] && return 0
   sudo dpkg --add-architecture i386
   sudo mkdir -pm755 /etc/apt/keyrings
   curl -fsSL --proto '=https' https://dl.winehq.org/wine-builds/winehq.key \
@@ -77,12 +103,28 @@ if [ "$(wine_major || true)" = "" ] || [ "$(wine_major)" -lt 10 ]; then
   sudo curl -fsSL --proto '=https' -o "/etc/apt/sources.list.d/winehq-$VERSION_CODENAME.sources" \
     "https://dl.winehq.org/wine-builds/$ID/dists/$VERSION_CODENAME/winehq-$VERSION_CODENAME.sources"
   sudo apt-get update -q
+}
+
+# Wine 11 or newer, from WineHQ. Older Wine (Ubuntu's 9.0, WineHQ 10) is replaced.
+wine_major() { wine --version 2>/dev/null | sed -n 's/^wine-\([0-9]*\).*/\1/p'; }
+upgraded_wine=""
+if [ "$(wine_major || true)" = "" ] || [ "$(wine_major)" -lt 11 ]; then
+  step "Wine 11 from WineHQ (apt asks for your Linux password)"
+  old=()
+  for p in wine wine64 wine32:i386 libwine libwine:i386; do
+    dpkg -s "$p" >/dev/null 2>&1 && old+=("$p")
+  done
+  [ ${#old[@]} -gt 0 ] && sudo apt-get remove -y -q "${old[@]}"
+  sudo apt-mark unhold winehq-stable wine-stable wine-stable-amd64 wine-stable-i386:i386 >/dev/null 2>&1 || true
+  winehq_repo
   # The 32-bit copies of some libraries must match the 64-bit ones: finish any half-done setup.
-  apt_install --install-recommends winehq-stable || { sudo dpkg --configure -a; sudo apt-get -f install -y -q; }
-  [ "$(wine_major || echo 0)" -ge 10 ] || { CURRENT="Wine from WineHQ (it did not install)"; failed; trap - ERR; exit 1; }
+  apt_install --install-recommends winehq-stable || { sudo dpkg --configure -a; sudo apt-get -f install -y -q -o Dpkg::Options::=--force-overwrite; }
+  [ "$(wine_major || echo 0)" -ge 11 ] || { CURRENT="Wine 11 from WineHQ (it did not install)"; failed; trap - ERR; exit 1; }
   upgraded_wine=1
 fi
-work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+# Temporary files under your home folder, not /tmp: /tmp can be in memory, and they take ~1.5 GB.
+mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
+work="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/mt5-install.XXXXXX")"; trap 'rm -rf "$work"' EXIT
 # shellcheck source=../scripts/display.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../scripts/display.sh"
 mt5_display   # Wine and the MT5 installer need a screen: the desktop, or a virtual one on a VPS
@@ -101,14 +143,37 @@ fi
 wine reg add 'HKEY_CURRENT_USER\Software\Wine' /v Version /d win10 /f >/dev/null
 
 step "MetaTrader 5"
-terminal="$(find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
+terminal="$(mt5_installed)"
 if [ -z "$terminal" ]; then
   curl -fL --proto '=https' -o "$work/mt5setup.exe" "$MT5_URL"
-  echo "The MetaTrader 5 installer runs now; MT5 may open when it finishes. You can close it."
-  # The installer can exit non-zero even when it worked: check for terminal64.exe instead.
-  wine "$work/mt5setup.exe" /auto || true
-  wineserver -w || true
-  terminal="$(find "$PREFIX/drive_c" -maxdepth 4 -iname terminal64.exe -not -ipath '* Tester/*' 2>/dev/null | head -n 1)"
+  echo "Wine 10 for MT5's installer (a private copy, deleted afterwards)..."
+  winehq_repo
+  mkdir -p "$work/wine10/root"
+  (cd "$work/wine10" && apt-get download -q "wine-stable=$WINE_FOR_INSTALLER" "wine-stable-amd64=$WINE_FOR_INSTALLER" >/dev/null)
+  for deb in "$work"/wine10/*.deb; do dpkg -x "$deb" "$work/wine10/root"; done
+  w10="$work/wine10/root/opt/wine-stable/bin"
+  [ -x "$w10/wine64" ] || { CURRENT="MetaTrader 5 (Wine 10 for its installer did not unpack)"; failed; trap - ERR; exit 1; }
+  echo "The MetaTrader 5 installer runs now (1 to 5 minutes)."
+  (
+    export WINEPREFIX="$work/prefix10" PATH="$w10:$PATH"
+    "$w10/wine64" wineboot -u >/dev/null 2>&1 || true
+    "$w10/wineserver" -w || true
+    "$w10/wine64" "$work/mt5setup.exe" /auto >/dev/null 2>&1 &
+    # Done when the installer has started MT5 ("terminal64.exe /install") or has exited.
+    for _ in $(seq 1 120); do
+      sleep 5
+      [ -f "$WINEPREFIX/drive_c/Program Files/MetaTrader 5/terminal64.exe" ] || continue
+      pgrep -f 'terminal64\.exe /install' >/dev/null && break
+      pgrep -f 'mt5setup\.exe' >/dev/null || break
+    done
+    sleep 5
+    "$w10/wineserver" -k || true
+  )
+  if [ -f "$work/prefix10/drive_c/Program Files/MetaTrader 5/terminal64.exe" ]; then
+    mkdir -p "$PREFIX/drive_c/Program Files"
+    cp -a "$work/prefix10/drive_c/Program Files/MetaTrader 5" "$PREFIX/drive_c/Program Files/"
+  fi
+  terminal="$(mt5_installed)"
 fi
 [ -n "$terminal" ] || { CURRENT="MetaTrader 5 (the installer finished but MT5 is not there)"; echo "MetaTrader 5 did not install. Run mt5 install again; if it fails again, copy the lines above into Claude Code." >&2; failed; trap - ERR; exit 1; }
 echo "MT5: $terminal"
