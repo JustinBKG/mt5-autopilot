@@ -29,7 +29,7 @@ import library  # the strategy library, next to this file
 import robots   # compiling and backtesting robot strategies
 
 SERVER_NAME = "mt5"
-SERVER_VERSION = "0.5.4"
+SERVER_VERSION = "0.5.5"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 ENVIRONMENTS = {0: "demo", 1: "contest", 2: "live"}
@@ -1252,7 +1252,7 @@ def backtest_robot(args):
     deposit = args.get("deposit") or round(acc.balance) or 10000
     if isinstance(deposit, bool) or not isinstance(deposit, (int, float)) or not 10 <= deposit <= 100000000:
         raise ToolError("INVALID_REQUEST", "deposit is a number from 10 to 100000000.")
-    result = library_call(robots.backtest, terminal, acc, meta, symbol, start, end, model, int(deposit))
+    result = library_call(robots.backtest, terminal, acc, meta, symbol, start, end, model, int(deposit), progress=send_progress)
     meta = library_call(library.record_backtest, settings.library, meta["id"], result)
     result.update(strategy=meta["id"], status=meta["status"], robot_version=meta["robot"]["version"], rules_version=meta["version"],
                   note="A backtest is the past, with the tester's assumptions (spread, fills): it does not predict results. Few trades say little. Compare versions with list_strategies (ids).")
@@ -1393,6 +1393,20 @@ def call_tool(params):
         return {"content": [{"type": "text", "text": f"INTERNAL_ERROR: {type(err).__name__}: {err}"}], "isError": True}
 
 
+_progress = {"token": None, "count": 0}
+
+
+def send_progress(text):
+    """An MCP progress notification for the tool call running now, when the client asked for them."""
+    if _progress["token"] is None:
+        return
+    _progress["count"] += 1
+    note = {"jsonrpc": "2.0", "method": "notifications/progress",
+            "params": {"progressToken": _progress["token"], "progress": _progress["count"], "message": text}}
+    sys.stdout.write(json.dumps(note, ensure_ascii=False, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
 def handle(message):
     """The response to one JSON-RPC message, or None for a notification."""
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -1416,7 +1430,11 @@ def handle(message):
             for name, (_, desc, schema) in TOOLS.items()
         ]}
     elif method == "tools/call":
-        result = call_tool(params)
+        _progress.update(token=(params.get("_meta") or {}).get("progressToken"), count=0)
+        try:
+            result = call_tool(params)
+        finally:
+            _progress["token"] = None
     else:
         return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
     return {"jsonrpc": "2.0", "id": msg_id, "result": result}

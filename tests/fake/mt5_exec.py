@@ -3,10 +3,19 @@
     mt5_exec.py MetaEditor64.exe /compile:<source> /log:<log>
         an error for each line containing "oops", else a .ex5; the log in UTF-16 like MetaEditor's
     mt5_exec.py terminal64.exe /portable /config:<ini>
-        a report (UTF-16 HTML) as the tester writes it, and an agent log with one guard refusal
+        a journal, a report (UTF-16 HTML) as the tester writes it, and an agent log with one guard
+        refusal; with FAKE_TESTER=nologin, only the journal of a copy that has no account and stops
 """
 import os
 import sys
+import time
+
+
+def journal(folder, *lines):
+    os.makedirs(os.path.join(folder, "logs"), exist_ok=True)
+    with open(os.path.join(folder, "logs", time.strftime("%Y%m%d") + ".log"), "ab") as f:
+        f.write("".join(f"AB\t0\t10:00:00.000\t{source}\t{message}\r\n" for source, message in lines).encode("utf-16-le"))
+
 
 exe, args = sys.argv[1], sys.argv[2:]
 opts = {a.split(":", 1)[0]: a.split(":", 1)[1] for a in args if ":" in a}
@@ -29,6 +38,12 @@ if exe == "terminal64.exe":
     settings = dict(line.strip().split("=", 1) for line in open(ini) if "=" in line)
     with open(os.path.join(folder, "args.txt"), "w") as f:
         f.write(open(ini).read())
+    journal(folder, ("Terminal", "MetaTrader 5 x64 build 6411 started for MetaQuotes Ltd."),
+            ("MCP", "bind error on 127.0.0.1:22346 [ (10048)]"))
+    if os.environ.get("FAKE_TESTER") == "nologin":
+        journal(folder, ("Terminal", "exit with code 0"), ("Terminal", "shutdown with 10053"))
+        sys.exit(0)
+    journal(folder, ("Network", "'5012345': authorized on Broker-Demo"), ("Tester", "automatic testing started"))
     rows = {
         "Expert": settings["Expert"], "Symbol": settings["Symbol"], "Initial Deposit": "500.00",
         "History Quality": "100%", "Bars": "3 143", "Total Net Profit": "-28.91", "Gross Profit": "39.45",

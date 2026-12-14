@@ -273,6 +273,7 @@ strategies. Robots need no AI at all once built.
 | MT5 is logged out after a restart | `mt5 login` again: it ends by checking that MT5 logs in by itself after a restart |
 | MT5 stops by itself while starting (VPS) | Too little memory: add swap (`mt5 install` offers it), or use a VPS with more RAM |
 | `NOT_LOGGED_IN` | `mt5 login` |
+| `BACKTEST_FAILED` | The message gives the tester's own reason. No saved account: `mt5 login`. History errors: try a shorter or more recent period |
 | `SYMBOL_NOT_FOUND` | Use `list_symbols`: brokers often add suffixes (`EURUSDm`) |
 | MT5 stays grey and does not answer | A background installer (Microsoft WebView2) can hang under Wine; close MT5, then `mt5 start` again |
 | `mt5 install` fails | Run it again: it continues where it stopped. It installs Wine from WineHQ by itself (MT5 hangs on Ubuntu's older Wine) |
@@ -309,9 +310,13 @@ claude --plugin-dir ./plugins/mt5          # try without installing
   new MT5 and, on a VPS, logs in through MT5's own window with "Save password", so MT5 logs in again
   after a restart; when it fails, it shows MT5's own reason. MT5 is closed properly (like File > Exit)
   instead of being killed when the plugin restarts it.
-- **0.5.4** (this version): after `mt5 login`, MT5 really logs in again by itself after a restart.
+- **0.5.4**: after `mt5 login`, MT5 really logs in again by itself after a restart.
   MT5 kept the password but not which account to log in to at start: `mt5 login` now writes the
   account, the server and Algo Trading into MT5's settings, restarts MT5 and checks it.
+- **0.5.5** (this version): backtests work when Claude Code runs over SSH (a VPS): the plugin's
+  server now uses MT5's screen, without which the tester copy stopped at once. A backtest shows its
+  progress (starting, logged in, downloading history, testing), stops waiting as soon as the tester
+  has stopped, and says why from the tester's own journal.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.

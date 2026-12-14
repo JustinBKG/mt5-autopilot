@@ -59,6 +59,12 @@ if [ -n "$linux_terminal" ]; then
   done 2>/dev/null || true
 fi
 
+# The screen MT5 uses (your desktop, or the virtual screen on a server): the tester copy and
+# MetaEditor open windows, and with no screen (Claude Code over SSH) they stop at once.
+# shellcheck source=display.sh
+source "$(dirname "${BASH_SOURCE[0]}")/display.sh"
+mt5_display >/dev/null 2>&1 || true
+
 # The stop file: while it exists the server opens nothing new (see scripts/autotrade.sh stop).
 # Wine shows the Linux file system as drive Z:.
 stop_file="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}/STOP"

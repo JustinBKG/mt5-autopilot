@@ -51,7 +51,7 @@ def calls(steps, state="", fake=True, settings=None):
         {"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": name, "arguments": args or {}}}
         for i, (name, args) in enumerate(steps)
     ]
-    return [_decode(r["result"]) for r in session(messages, state, fake, settings)[1:]]
+    return [_decode(r["result"]) for r in session(messages, state, fake, settings)[1:] if "id" in r]
 
 
 def call(name, args=None, state="", fake=True, settings=None):
@@ -852,6 +852,22 @@ class Robots(unittest.TestCase):
 
     def build(self):
         self.run_calls([("compile_robot", {"id": "ema-robot", "code": ROBOT}), ("backtest_robot", {"id": "ema-robot"})])
+
+    def test_backtest_progress_and_the_real_cause_of_a_failure(self):
+        self.compile()
+        env = dict(MT5_AUTOTRADE_DIR=self.base, FAKE_MT5_FOLDER=str(self.main), FAKE_MT5_COMMON=str(self.common),
+                   MT5_ROBOT_EXEC=str(FAKE / "mt5_exec.py"))
+        ask = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "backtest_robot", "arguments": {"id": "ema-robot"}, "_meta": {"progressToken": "t1"}}}
+        replies = session([INIT, INITIALIZED, ask], settings=env)
+        notes = [r["params"] for r in replies if r.get("method") == "notifications/progress"]
+        self.assertTrue(notes and all(n["progressToken"] == "t1" for n in notes), replies)
+        self.assertEqual(notes[0]["message"], "Starting the tester copy of MT5")
+        self.assertFalse(replies[-1]["result"].get("isError"), replies[-1])
+        # a tester copy with no account stops at once: say so, and how to fix it
+        text, err = self.run_calls([("backtest_robot", {"id": "ema-robot"})], FAKE_TESTER="nologin", DISPLAY=":99")[0]
+        self.assertTrue(err and text.startswith("BACKTEST_FAILED"), text)
+        self.assertIn("mt5 login", text)
 
     def test_activation_needs_a_backtest(self):
         text, _ = self.run_calls([("set_strategy_status", {"id": "ema-robot", "status": "active"})])[0]

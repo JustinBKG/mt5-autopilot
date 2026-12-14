@@ -49,17 +49,70 @@ def _run(exe, args, cwd, timeout):
     a path or None. MT5's programs want the quotes after the colon (/compile:"C:\Program Files\..."),
     which Python's usual quoting does not do, so the command line is written here. Tests replace
     the program with MT5_ROBOT_EXEC, a script that acts like it."""
-    fake = os.environ.get("MT5_ROBOT_EXEC")
-    if fake:
-        command = [sys.executable, fake, os.path.basename(exe)] + [flag + (value or "") for flag, value in args]
-    else:
-        command = f'"{exe}" ' + " ".join(flag + (f'"{value}"' if value else "") for flag, value in args)
     try:
-        return subprocess.run(command, cwd=cwd, timeout=timeout, capture_output=True).returncode
+        return subprocess.run(_command(exe, args), cwd=cwd, timeout=timeout, capture_output=True).returncode
     except subprocess.TimeoutExpired:
         raise RobotError("TIMEOUT", f"{os.path.basename(exe)} took more than {timeout // 60} minutes and was stopped.")
     except OSError as err:
         raise RobotError("TOOL_MISSING", f"{exe} could not be started ({err}). Is MT5 installed (mt5 install)?")
+
+
+def _command(exe, args):
+    fake = os.environ.get("MT5_ROBOT_EXEC")
+    if fake:
+        return [sys.executable, fake, os.path.basename(exe)] + [flag + (value or "") for flag, value in args]
+    return f'"{exe}" ' + " ".join(flag + (f'"{value}"' if value else "") for flag, value in args)
+
+
+def _journal_mark(folder):
+    """Where an MT5 copy's journal ends now: (file, size)."""
+    path = os.path.join(folder, "logs", time.strftime("%Y%m%d") + ".log")
+    return path, os.path.getsize(path) if os.path.exists(path) else 0
+
+
+def _journal_since(mark):
+    """The journal lines written since the mark, as (source, message); a new day's file in full."""
+    path, offset = mark
+    today = os.path.join(os.path.dirname(path), time.strftime("%Y%m%d") + ".log")
+    lines = []
+    for name, start in [(path, offset)] + ([(today, 0)] if today != path else []):
+        if os.path.exists(name):
+            data = open(name, "rb").read()[start - start % 2:]
+            lines += data.decode("utf-16-le", "replace").lstrip("\ufeff").replace("\r", "").splitlines()
+    return [(f[3], f[4]) for f in (line.split("\t") for line in lines) if len(f) >= 5]
+
+
+def _tester_stage(lines):
+    """What the tester copy is doing, in a few words, from its journal."""
+    stage = "Starting the tester copy of MT5"
+    for source, message in lines:
+        if source == "Network" and "authorized on" in message:
+            stage = "Logged in; preparing the test"
+        elif "history downloaded" in message or "downloading of" in message:
+            stage = "Downloading price history: " + message.split(":", 1)[-1].strip()
+        elif source == "Tester" and "testing started" in message:
+            stage = "Testing"
+    return stage
+
+
+def _tester_failure(lines):
+    """Why the tester copy stopped without a report, from its journal."""
+    if not lines:
+        return "The tester copy of MT5 wrote nothing in its journal: it did not start."
+    for source, message in lines:
+        if source == "Network" and "authorization" in message and "failed" in message:
+            return f"The tester copy of MT5 could not log in ({message}). Run mt5 login in a terminal, then backtest again."
+    if not any(source == "Network" for source, _ in lines):
+        if not os.environ.get("DISPLAY"):
+            return ("The tester copy of MT5 stopped at once: the plugin's server has no screen to open it on. "
+                    "Update the plugin (0.5.5 or later) and restart Claude Code.")
+        return ("The tester copy of MT5 did not log in: MT5 has no saved account to start with. Run mt5 login in a "
+                "terminal (it saves the account), then backtest again.")
+    history = [m for s, m in lines if ("history" in m.lower()) and re.search(r"error|fail|not |no ", m, re.I)]
+    if history:
+        return "The price history could not be downloaded: " + history[-1]
+    tail = [f"{s}: {m}" for s, m in lines if "bind error" not in m][-4:]
+    return "The tester stopped without a report. Its journal ends with: " + " | ".join(tail)
 
 
 def _read_utf16(path):
@@ -232,8 +285,38 @@ def _agent_log_lines(tester, since):
     return refusals, problems[-10:]
 
 
-def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeout=900):
-    """Run the robot's .ex5 in the tester copy and read its report."""
+def _watch_tester(tester, ini, htm, timeout, progress):
+    """Runs the tester copy until its report is written, or until it has stopped for good: MT5 may
+    restart itself once (an update), which shows as a new start in its journal."""
+    mark = _journal_mark(tester)
+    try:
+        proc = subprocess.Popen(_command(os.path.join(tester, "terminal64.exe"), [("/portable", None), ("/config:", ini)]),
+                                cwd=tester, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as err:
+        raise RobotError("TOOL_MISSING", f"The tester copy of MT5 could not be started ({err}). Is MT5 installed (mt5 install)?")
+    deadline, stopped_at, said = time.time() + timeout, None, None
+    while not os.path.exists(htm):
+        lines = _journal_since(mark)
+        stage = _tester_stage(lines)
+        if stage != said:
+            progress(stage)
+            said = stage
+        if proc.poll() is not None:
+            stopped_at = stopped_at or time.time()
+            starts = sum("started for" in m for s, m in lines)
+            ends = sum(m.startswith("shutdown with") for s, m in lines)
+            if starts <= ends and time.time() - stopped_at > 15:
+                return
+        else:
+            stopped_at = None
+        if time.time() > deadline:
+            proc.kill()
+            raise RobotError("TIMEOUT", f"The backtest took more than {timeout // 60} minutes and was stopped (last: {said}). Try a shorter period.")
+        time.sleep(2)
+
+
+def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeout=900, progress=None):
+    """Run the robot's .ex5 in the tester copy and read its report. progress(text) hears each stage."""
     install, mql5, tester = paths(terminal)
     ex5 = os.path.join(mql5, "Experts", FOLDER, meta["id"] + ".ex5")
     if not os.path.exists(ex5):
@@ -278,15 +361,13 @@ def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeou
         ]
         with open(ini, "w", encoding="ascii", newline="\r\n") as f:
             f.write("\n".join(lines) + "\n")
+        mark = _journal_mark(tester)
         started = time.time()
-        _run(os.path.join(tester, "terminal64.exe"), [("/portable", None), ("/config:", ini)], tester, timeout)
-        # MT5 may restart itself once (an update) before testing: wait for the report itself.
         htm = report + ".htm"
-        while not os.path.exists(htm) and time.time() - started < timeout:
-            time.sleep(2)
+        _watch_tester(tester, ini, htm, timeout, progress or (lambda text: None))
         if not os.path.exists(htm):
             refusals, problems = _agent_log_lines(tester, started)
-            raise RobotError("BACKTEST_FAILED", "The tester wrote no report. " + (" | ".join(problems) or "The price history may be missing for these dates, or MT5 could not log in."))
+            raise RobotError("BACKTEST_FAILED", " | ".join(problems) if problems else _tester_failure(_journal_since(mark)))
         time.sleep(1)
         values = _report_values(_read_utf16(htm))
         refusals, problems = _agent_log_lines(tester, started)
