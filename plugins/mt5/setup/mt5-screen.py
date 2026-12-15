@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Clicks and types in MT5 on the plugin's virtual screen (Xvfb), where nobody sees MT5.
 
-    python3 mt5-screen.py find-broker <display> <broker name> <MT5's Config/servers.dat>
+    python3 mt5-screen.py find-broker <display> <server name> <MT5's Config/servers.dat>
     python3 mt5-screen.py login <display> <account number> <server>     (password on stdin)
 
 find-broker: a new MT5 knows only MetaQuotes' own servers, and a login on another broker's server
@@ -162,7 +162,7 @@ class Screen:
 
     def wait_main_window(self):
         for _ in range(180):  # a first start on a small server is slow
-            if any(" - " in n and ("MetaTrader 5" in n or n.split(" ")[0].isdigit()) for n in self.windows()):
+            if main_window_open(self):
                 time.sleep(5)
                 return
             time.sleep(1)
@@ -176,27 +176,72 @@ class Screen:
             time.sleep(1)
 
 
-def find_broker(screen, broker, servers_dat):
-    screen.wait_main_window()
+# Endings of server names that are not part of the company's name in MT5's search.
+NAME_ENDINGS = {"sc", "sv", "eu", "uk", "au", "cy", "za", "ltd", "limited", "llc", "inc", "group", "global",
+                "international", "intl", "com", "net", "corp", "mt5", "mt", "server", "servers", "demo", "live",
+                "real", "trial", "ecn"}
+
+
+def search_terms(server):
+    """What to type in MT5's broker search for a server name, best first: "ICMarketsSC-Demo" gives
+    "ICMarketsSC", "IC Markets SC", "IC Markets", "ICMarkets"."""
+    import re
+    prefix = server.split("-")[0].strip() or server.strip()
+    words = re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", prefix.replace(".", " ").replace("_", " "))
+    core = list(words)
+    while len(core) > 1 and core[-1].lower() in NAME_ENDINGS | {w for w in core[-1:] if w.isdigit()}:
+        core.pop()
+    terms = []
+    for term in (prefix, " ".join(words), " ".join(core), "".join(core)):
+        if len(term) >= 2 and term.lower() not in [t.lower() for t in terms]:
+            terms.append(term)
+    return terms
+
+
+def search_once(screen, term, servers_dat):
+    """One search in File > Open an Account. True when MT5 added servers (servers.dat grew)."""
     before = os.path.getsize(servers_dat) if os.path.exists(servers_dat) else 0
     screen.close_popups()
     screen.click(FILE_MENU)
     screen.click(OPEN_ACCOUNT_ITEM)
     time.sleep(4)
     screen.click(SEARCH_FIELD)
-    screen.type(broker)
+    screen.key("End")
+    screen.key("BackSpace", 60)
+    screen.type(term)
     screen.click(FIND_BUTTON)
     grown = False
-    for _ in range(30):
+    for _ in range(20):
         time.sleep(1)
         if os.path.exists(servers_dat) and os.path.getsize(servers_dat) > before:
             grown = True
             time.sleep(3)  # let MT5 finish writing it
             break
     screen.key("Escape")  # close the Open an Account window
-    if not grown:
-        raise SystemExit(f"MT5 found no servers for \"{broker}\"")
-    print(f"MT5 now knows {broker}'s servers.")
+    time.sleep(1)
+    return grown
+
+
+MT5_CLOSED = 3  # exit status: MT5 closed itself during the search (an update); start it and search again
+
+
+def main_window_open(screen):
+    return any(" - " in n and ("MetaTrader 5" in n or n.split(" ")[0].isdigit()) for n in screen.windows())
+
+
+def find_broker(screen, server, servers_dat):
+    screen.wait_main_window()
+    for term in search_terms(server):
+        print(f"  searching \"{term}\"...", flush=True)
+        found = search_once(screen, term, servers_dat)
+        if found:
+            print(f"MT5 now knows the servers of \"{term}\".")
+            return
+        time.sleep(10)  # a new MT5 may close itself for an update during its first search
+        if not main_window_open(screen):
+            print("  MT5 closed itself (an update).", flush=True)
+            sys.exit(MT5_CLOSED)
+    raise SystemExit(f"MT5's search found no broker for {server} (tried: {', '.join(search_terms(server))})")
 
 
 def replace_text(screen, pos, text):

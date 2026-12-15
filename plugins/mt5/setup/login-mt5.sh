@@ -79,8 +79,14 @@ on_virtual=""; [ "${DISPLAY:-}" = "${MT5_VIRTUAL_DISPLAY:-:99}" ] && on_virtual=
 if ! server_known; then
   if ! pgrep -f 'MetaTrader 5.terminal64\.exe' >/dev/null; then bash "$HERE/start-mt5.sh" >/dev/null; fi
   if [ -n "$on_virtual" ]; then
-    echo "MT5 does not know $broker's servers yet: searching for \"$broker\" in MT5 (under a minute)..."
-    if ! python3 -I "$HERE/mt5-screen.py" find-broker "$DISPLAY" "$broker" "$mt5_dir/Config/servers.dat"; then
+    echo "MT5 does not know $broker's servers yet: searching for your broker in MT5 (1 to 5 minutes)..."
+    found=""
+    for _ in 1 2 3; do
+      python3 -I "$HERE/mt5-screen.py" find-broker "$DISPLAY" "$server" "$mt5_dir/Config/servers.dat" && { found=1; break; }
+      [ $? -eq 3 ] || break  # 3: MT5 closed itself for an update: start it again and search again
+      bash "$HERE/start-mt5.sh" >/dev/null
+    done
+    if [ -z "$found" ]; then
       echo "That search did not work. Do it yourself once: run \"mt5 screen\", and in MT5 click"
       echo "File > Open an Account, type your broker's name, click \"Find your company\", then Cancel."
       echo "Then run mt5 login again."

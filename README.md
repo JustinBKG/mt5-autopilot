@@ -313,10 +313,16 @@ claude --plugin-dir ./plugins/mt5          # try without installing
 - **0.5.4**: after `mt5 login`, MT5 really logs in again by itself after a restart.
   MT5 kept the password but not which account to log in to at start: `mt5 login` now writes the
   account, the server and Algo Trading into MT5's settings, restarts MT5 and checks it.
-- **0.5.5** (this version): backtests work when Claude Code runs over SSH (a VPS): the plugin's
+- **0.5.5**: backtests work when Claude Code runs over SSH (a VPS): the plugin's
   server now uses MT5's screen, without which the tester copy stopped at once. A backtest shows its
   progress (starting, logged in, downloading history, testing), stops waiting as soon as the tester
   has stopped, and says why from the tester's own journal.
+- **0.5.6** (this version): `mt5 login` finds more brokers in a new MT5: it tries several forms of
+  the name in the server (`ICMarketsSC-Demo`: "ICMarketsSC", "IC Markets SC", "IC Markets"...), and
+  searches again when MT5 closes itself for an update during the search. Tested on 28 brokers'
+  server names; found 24, among them Exness, IC Markets, Pepperstone, XM, HFM, FBS, RoboForex,
+  Alpari, FxPro, Tickmill, Admirals, Octa, FTMO, Vantage, OANDA, Deriv, Darwinex and Eightcap. For
+  the others (e.g. Ava, Axi, LiteFinance, InstaForex), it says how to search once by hand.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.

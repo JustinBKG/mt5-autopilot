@@ -1,7 +1,7 @@
 {
   "name": "mt5",
   "displayName": "MT5 Autopilot",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Your MetaTrader 5 terminal in Claude Code, through MetaQuotes' official Python package: account, positions, prices, history, and trading with limits the server enforces (off until you allow it, demo only unless you allow live, max lots, orders a day, symbols, required stop loss, max daily loss, max open positions) and a confirmation for every trade, or, if you turn it on, unattended trading by your written strategy.",
   "author": {
     "name": "Justin BONKOUNGOU"
