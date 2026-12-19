@@ -42,6 +42,27 @@ your broker (a **demo** account to start).
    example, *"buy 0.01 EURUSD with a 20 pip stop"*: Claude previews the order and asks you first.
 7. **To let Claude trade while you are away**: see [Unattended trading](#unattended-trading).
 
+## Quick start (Windows)
+
+The same plugin, with the same commands, limits and unattended trading. You need 64-bit Windows,
+[Claude Code](https://claude.com/claude-code) logged in, and
+[Git for Windows](https://git-scm.com/downloads/win) (Claude Code uses it to ask you before each
+trade; without it, trades are blocked).
+
+1. Install the plugin as in step 1 above and restart Claude Code, then run `/mt5:setup`. It gives one
+   PowerShell command, which installs MT5 (if there is none), the plugin's own Python and the `mt5`
+   command (a few minutes).
+2. **In a new terminal**: `mt5 login`. MT5 opens: log in there with "Save password" ticked. It then
+   restarts MT5 and checks that it logs in again by itself.
+3. Restart Claude Code and continue from step 5 above.
+
+What differs from Ubuntu:
+- MT5 and the runner start when you **log in to Windows**. After a restart, log in once (on a VPS,
+  or set up automatic logon). On a VPS, close Remote Desktop without signing out.
+- The computer must not sleep while trading: Settings > System > Power.
+- `mt5 screen` is not needed: MT5 is on the computer's own screen.
+- If you have several MT5 (one per broker), `mt5 login` asks which one Claude uses.
+
 ## Tools
 
 | Tool | What it returns |

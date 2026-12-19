@@ -52,7 +52,7 @@ def native(path):
 
 def base_dir(env=os.environ):
     home = env.get("USERPROFILE", "") if WINDOWS else env.get("MT5_LINUX_HOME") or env.get("HOME") or "~"
-    return env.get("MT5_AUTOTRADE_DIR") or home + "/.mt5-autotrade"
+    return env.get("MT5_AUTOTRADE_DIR") or (os.path.join(home, ".mt5-autotrade") if WINDOWS else home + "/.mt5-autotrade")
 
 
 def _strategies(base):
