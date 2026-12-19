@@ -26,6 +26,9 @@ jobs:
       - name: Server, MT5 and a compiled robot
         if: always()
         run: python tests/ci_checks.py mt5
+      - name: The mt5 command and unattended trading
+        if: always()
+        run: python tests/ci_checks.py runner
       - name: The question before each trade
         if: always()
         run: python tests/ci_checks.py confirm

@@ -4,7 +4,8 @@ rem this file). Claude Code runs this (see .mcp.json). Nothing here listens on t
 setlocal
 set "SERVER=%~dp0..\server\mt5_server.py"
 set "PYTHON=%LOCALAPPDATA%\mt5-autopilot\python\python.exe"
-if not defined MT5_STOP_FILE set "MT5_STOP_FILE=%USERPROFILE%\.mt5-autotrade\STOP"
+if not defined MT5_AUTOTRADE_DIR set "MT5_AUTOTRADE_DIR=%USERPROFILE%\.mt5-autotrade"
+set "MT5_STOP_FILE=%MT5_AUTOTRADE_DIR%\STOP"
 if exist "%PYTHON%" goto run
 
 rem Not installed yet: any Python starts the same server in "setup needed" mode, so Claude still has

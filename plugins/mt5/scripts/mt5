@@ -28,6 +28,18 @@
 set -uo pipefail
 
 ROOT="$(realpath "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/..")"
+
+# On Windows (Git Bash, which Claude Code uses), the same commands are in mt5_windows.py.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+  python="$(cygpath -u "${LOCALAPPDATA:-}")/mt5-autopilot/python/python.exe"
+  [ -x "$python" ] && exec "$python" "$(cygpath -w "$ROOT/scripts/mt5_windows.py")" "$@"
+  case "${1:-}" in
+    link) exit 0 ;;
+    install) exec powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ROOT/setup/install-windows.ps1")" ;;
+  esac
+  echo "Not set up on this computer yet. In PowerShell: powershell -ExecutionPolicy Bypass -File \"$(cygpath -w "$ROOT/setup/install-windows.ps1")\"" >&2
+  exit 1 ;;
+esac
 DIR="${MT5_AUTOTRADE_DIR:-$HOME/.mt5-autotrade}"
 BIN="$HOME/.local/bin/mt5"
 

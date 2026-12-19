@@ -68,14 +68,22 @@ try {
   if ($LASTEXITCODE) { throw 'pip could not install the MetaTrader5 package (see above).' }
   & $Python -c "import MetaTrader5 as m; print('MetaTrader5', m.__version__)"
   if ($LASTEXITCODE) { throw 'The MetaTrader5 package does not load (see above).' }
+
+  Step 'The mt5 command'
+  & $Python (Join-Path $PSScriptRoot '..\scripts\mt5_windows.py') link
+  if ($LASTEXITCODE) { throw 'The mt5 command could not be created (see above).' }
 } finally {
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+  Write-Host "`nNOTE: trading from Claude also needs Git for Windows (Claude Code uses it to ask before each trade):"
+  Write-Host 'https://git-scm.com/downloads/win'
 }
 Write-Host @'
 
 Done.
 Next:
-  1. Open MetaTrader 5 and log in to your trade account (a DEMO account to start):
-     File > Login to Trade Account, with "Save password" ticked.
+  1. In a NEW terminal, choose the trade account MT5 uses (a DEMO account to start):
+       mt5 login
   2. If Claude Code is open, restart it (/exit, then claude), then type:  /mt5:status
 '@

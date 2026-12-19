@@ -105,13 +105,9 @@ def _tester_failure(lines):
         return "The tester copy of MT5 wrote nothing in its journal: it did not start."
     for source, message in lines:
         if source == "Network" and "authorization" in message and "failed" in message:
-            return f"The tester copy of MT5 could not log in ({message}). " + (
-                "Log in again in MT5 (File > Login to Trade Account)" if library.WINDOWS else "Run mt5 login in a terminal") + ", then backtest again."
+            return f"The tester copy of MT5 could not log in ({message}). Run mt5 login in a terminal, then backtest again."
     if not any(source == "Network" for source, _ in lines):
-        if library.WINDOWS:
-            return ("The tester copy of MT5 did not log in: MT5 has no saved account to start with. In MT5, File > Login to "
-                    "Trade Account with \"Save password\" ticked, then backtest again.")
-        if not os.environ.get("DISPLAY"):
+        if not library.WINDOWS and not os.environ.get("DISPLAY"):
             return ("The tester copy of MT5 stopped at once: the plugin's server has no screen to open it on. "
                     "Update the plugin (0.5.5 or later) and restart Claude Code.")
         return ("The tester copy of MT5 did not log in: MT5 has no saved account to start with. Run mt5 login in a "

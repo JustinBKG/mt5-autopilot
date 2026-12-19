@@ -2,7 +2,7 @@
 with the real MT5, but no trade account. Each check's result is also written as an annotation of the
 run, readable without a GitHub login.
 
-    python tests/ci_checks.py unit | install | mt5 | confirm | claude
+    python tests/ci_checks.py unit | install | mt5 | runner | confirm | claude
 """
 import glob
 import json
@@ -83,7 +83,6 @@ def mt5():
     if len(answers) == 4:
         status = answers[0][0]
         say("SETUP_NEEDED" not in status and "MT5_LIBRARY_MISSING" not in status and "INTERNAL_ERROR" not in status, "the server reaches MT5's library", status)
-        say(answers[3][0].startswith("NOT_ON_WINDOWS_YET"), "no unattended trading on Windows yet", answers[3][0])
     say(Path(os.environ["USERPROFILE"], ".mt5-autotrade", "strategies", "ci-robot").is_dir(), "strategies are in the user's folder")
 
     # MT5's data folder is not its install folder on Windows: origin.txt says whose it is.
@@ -113,6 +112,113 @@ def mt5():
     _, _, tester = robots.paths(terminal)
     robots.make_tester(folder, tester)
     say(os.path.exists(os.path.join(tester, "metatester64.exe")), "the tester copy", tester + "\n" + "\n".join(os.listdir(tester)))
+
+
+FAKE_CLAUDE = """import os, sys
+text = sys.stdin.buffer.read().decode("utf-8")
+open(os.path.join(os.environ["RUNNER_TEMP"], "claude-calls.txt"), "a", encoding="utf-8").write(
+    f"{sys.argv[1:]} autonomous={os.environ.get('MT5_AUTONOMOUS_RUN')} {text[-120:]!r}\\n")
+print("fake report: no action")
+"""
+
+
+def runner():
+    """The mt5 command and unattended trading, with a stand-in for Claude (no Claude account here)."""
+    sys.path.insert(0, str(PLUGIN / "server"))
+    import library
+    import winmt5
+    temp, home = Path(os.environ["RUNNER_TEMP"]), Path(os.environ["USERPROFILE"])
+    base = home / ".mt5-autotrade"
+    (temp / "bin").mkdir(exist_ok=True)
+    (temp / "bin" / "claude.py").write_text(FAKE_CLAUDE)
+    (temp / "bin" / "claude.cmd").write_text(f'@"{sys.executable}" "%~dp0claude.py" %*\n')
+    env = dict(os.environ, PATH=f"{temp / 'bin'};{os.environ['PATH']}")
+    (home / ".claude").mkdir(exist_ok=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"pluginConfigs": {"mt5@x": {"options": {"allow_trading": True, "unattended_trading": True}}}}))
+    command = os.path.join(os.environ["LOCALAPPDATA"], "mt5-autopilot", "bin", "mt5.cmd")
+
+    def cli(*args, timeout=300):
+        return run(["cmd", "/c", command, *args], env=env, timeout=timeout)
+
+    def log():
+        return "".join(p.read_text(encoding="utf-8") for p in sorted((base / "logs").glob("*.log")))
+
+    def wait(test, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if test():
+                return True
+            time.sleep(2)
+        return False
+
+    code, out = cli("where")
+    say(out.strip() == str(PLUGIN), "mt5 where", out)
+    exe = winmt5.terminal()
+    data = winmt5.data_folder(exe)
+    say(bool(data), "MT5 and its data folder", f"{exe}\n{data}\nrunning: {winmt5.pids(exe)}")
+
+    # A robot at work: MT5 restarts with the plugin's charts.
+    compiled = Path(data, "MQL5", "Experts", "ClaudeMT5", "ci-robot.ex5")
+    if not compiled.exists():
+        return say(False, "the robot compiled by the mt5 step", str(compiled))
+    (compiled.parent / "live").mkdir(exist_ok=True)
+    shutil.copy(compiled, compiled.parent / "live")
+    meta = library.get(str(base), "ci-robot")
+    meta.update(status="active", live={"robot_version": 1, "since": "x"})
+    (base / "strategies" / "ci-robot" / "strategy.json").write_text(json.dumps(meta))
+    if not winmt5.pids(exe):
+        winmt5.start(exe)
+        time.sleep(30)
+    before = winmt5.pids(exe)
+    code, out = cli("robots", "apply")
+    after = winmt5.pids(exe)
+    chart = Path(data, "MQL5", "Profiles", "Charts", "ClaudeRobots", "chart01.chr")
+    say(code == 0 and bool(after) and not set(before) & set(after) and chart.exists(), "mt5 robots apply restarts MT5 with the robot", f"{before} -> {after}\n{out}")
+    journals = sorted(Path(data, "logs").glob("*.log"))
+    say(bool(journals), "MT5's journal is readable while it runs", journals[-1].read_bytes().decode("utf-16", "replace")[-3500:] if journals else "none")
+    print(cli("robots")[1])
+
+    library.save(str(base), "ci-claude", text="Do nothing.", symbols=["XAUUSD"], timeframe="M1")
+    code, out = cli("strategy", "activate", "ci-claude")
+    say(code == 0 and "is active" in out, "mt5 strategy activate", out)
+    code, out = cli("autotrade", "once")
+    say(code == 0 and "fake report" in out and "check finished (exit 0)" in out, "mt5 autotrade once", out)
+    calls = temp / "claude-calls.txt"
+    said = calls.read_text(encoding="utf-8") if calls.exists() else ""
+    say("autonomous=1" in said and "Strategies due at this check" in said and "'--tools', ''" in said, "how Claude is started", said)
+
+    started = log().count("check started")
+    code, out = cli("autotrade", "install")
+    say(code == 0 and "Installed and started" in out, "mt5 autotrade install", out)
+    say(wait(lambda: log().count("check started") > started and log().rstrip().count("check finished (exit 0)") > started, 200), "the runner makes checks by itself", log())
+    code, out = cli("status")
+    say("runner                   running" in out and "All set" in out, "mt5 status", out)
+
+    # It crashes, and meanwhile the plugin is updated: it comes back as the new version.
+    new = home / ".claude" / "plugins" / "cache" / "bonkoungou" / "mt5" / "99.0.0"
+    shutil.copytree(PLUGIN, new, ignore=shutil.ignore_patterns("__pycache__"))
+    manifest = new / ".claude-plugin" / "plugin.json"
+    data_json = json.loads(manifest.read_text(encoding="utf-8"))
+    manifest.write_text(json.dumps(dict(data_json, version="99.0.0"), indent=2), encoding="utf-8")
+    pid = (base / "runner.pids").read_text().split(" ")[1]
+    run(["taskkill", "/f", "/pid", pid])
+    say(wait(lambda: "runner 99.0.0 started" in log(), 150), "after a crash and an update, the new version runs", log())
+
+    code, out = cli("stop")
+    stops = [base / "STOP", Path(os.environ["APPDATA"], "MetaQuotes", "Terminal", "Common", "Files", "ClaudeMT5", "STOP")]
+    ok = code == 0 and all(p.exists() for p in stops)
+    code, out2 = cli("autotrade", "once")
+    say(ok and code == 1 and "emergency stop is on" in out2, "mt5 stop", out + out2)
+    cli("resume")
+    say(not any(p.exists() for p in stops), "mt5 resume")
+    code, out = cli("autotrade", "uninstall")
+    left = [p for p in winmt5.processes() if "pythonw" in p[2].lower()]
+    code2, out2 = cli("status")
+    say(code == 0 and not left and "not running (not installed" in out2 and bool(winmt5.pids(exe)), "mt5 autotrade uninstall, MT5 left running", f"{out}{left}\n{out2}")
+    bash = os.path.join(os.environ["ProgramFiles"], "Git", "bin", "bash.exe")
+    for args in (["summary", "1"], ["robots", "summary", "1"], ["link", "--quiet"]):
+        code, out = run([bash, "-c", f'bash "{PLUGIN}/scripts/mt5" {" ".join(args)}'], env=env, timeout=60)
+        say(code == 0, "from Git Bash: mt5 " + " ".join(args), out)
 
 
 def confirm():
@@ -152,5 +258,5 @@ def claude():
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    {"unit": unit, "install": install, "mt5": mt5, "confirm": confirm, "claude": claude}[sys.argv[1]]()
+    {"unit": unit, "install": install, "mt5": mt5, "runner": runner, "confirm": confirm, "claude": claude}[sys.argv[1]]()
     sys.exit(1 if failed else 0)

@@ -13,7 +13,6 @@ backtested .ex5 frozen in MQL5/Experts/ClaudeMT5/live). Robots run only while th
 allow_trading and unattended_trading settings are on. MT5 opens the plugin's profile
 "ClaudeRobots": one chart per robot, on the strategy's first symbol and timeframe.
 """
-import fcntl
 import glob
 import json
 import os
@@ -25,6 +24,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "server"))
 import library  # noqa: E402
+if library.WINDOWS:
+    import msvcrt
+    import winmt5
+else:
+    import fcntl
 
 BASE = library.base_dir()
 PREFIX = os.environ.get("MT5_WINEPREFIX") or os.path.expanduser("~/.mt5")
@@ -36,15 +40,33 @@ USER_PROFILE = os.path.join(BASE, "user-profile")
 PERIODS = {"M1": (0, 1), "M5": (0, 5), "M15": (0, 15), "M30": (0, 30), "H1": (1, 1), "H4": (1, 4), "D1": (2, 1)}
 
 
+def lock(f, wait=True):
+    """Holds an open file (mode a+) as a lock until it is closed. Without wait: False when another has it."""
+    if not library.WINDOWS:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+    while True:
+        try:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            if not wait:
+                return False
+            time.sleep(1)
+
+
 def mt5_folder():
+    """Where MT5 keeps its settings, logs and MQL5: its own folder in Wine, its data folder on Windows."""
+    if library.WINDOWS:
+        exe = winmt5.terminal()
+        return winmt5.data_folder(exe) if exe else None
     found = [p for depth in ("*", "*/*", "*/*/*") for p in glob.glob(os.path.join(PREFIX, "drive_c", depth, "terminal64.exe"))
              if " Tester" not in p]
     return os.path.dirname(sorted(found)[0]) if found else None
-
-
-def windows(path):
-    rel = os.path.relpath(path, os.path.join(PREFIX, "drive_c"))
-    return "C:\\" + rel.replace("/", "\\")
 
 
 def setting(name, default):
@@ -75,6 +97,8 @@ def wanted(folder):
 
 def common_files():
     """MT5's common folder (shared by all terminals), where the Guard's flags are."""
+    if library.WINDOWS:
+        return os.path.join(os.environ["APPDATA"], "MetaQuotes", "Terminal", "Common", "Files", "ClaudeMT5")
     user = os.environ.get("USER") or os.path.basename(os.path.expanduser("~"))
     return os.path.join(PREFIX, "drive_c", "users", user, "AppData", "Roaming", "MetaQuotes", "Terminal", "Common", "Files", "ClaudeMT5")
 
@@ -145,10 +169,20 @@ def write_files(folder, robots):
         f.write("\n".join(lines) + "\n")
 
 
+def start_mt5():
+    if library.WINDOWS:
+        winmt5.start(winmt5.terminal())
+        return 0
+    return subprocess.run(["bash", os.path.join(HERE, "..", "setup", "start-mt5.sh")], capture_output=True, text=True).returncode
+
+
 def restart_mt5(folder):
     # Closed properly (like File > Exit), so MT5 saves its settings; killed only if it hangs.
-    subprocess.run(["bash", os.path.join(HERE, "..", "setup", "stop-mt5.sh")], check=False)
-    return subprocess.run(["bash", os.path.join(HERE, "..", "setup", "start-mt5.sh")], capture_output=True, text=True).returncode
+    if library.WINDOWS:
+        winmt5.stop(winmt5.terminal())
+    else:
+        subprocess.run(["bash", os.path.join(HERE, "..", "setup", "stop-mt5.sh")], check=False)
+    return start_mt5()
 
 
 START = re.compile(r"\t(\d\d:\d\d:\d\d)\.\d+\tTerminal\tMetaTrader 5 .* started")
@@ -233,6 +267,8 @@ def missing(folder, robots):
 
 
 def mt5_running():
+    if library.WINDOWS:
+        return bool(winmt5.pids(winmt5.terminal()))
     return subprocess.run(["pgrep", "-f", "MetaTrader 5.terminal64\\.exe"], capture_output=True).returncode == 0
 
 
@@ -261,8 +297,8 @@ def apply(only_if_changed):
     if only_if_changed and sig == before:
         return 0
     os.makedirs(BASE, exist_ok=True)
-    with open(os.path.join(BASE, "run.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # never in the middle of a Claude check
+    with open(os.path.join(BASE, "run.lock"), "a+") as held:
+        lock(held)  # never in the middle of a Claude check
         write_files(folder, robots)
         print(f"Robots: {sig if robots else 'none'}" + (f" ({why})" if why else "") + ". Restarting MT5 with them (about 2 minutes)...")
         rc = restart_mt5(folder)
@@ -324,7 +360,7 @@ def watch():
         return 0
     if not mt5_running():
         print("MT5 was not running while robots should: starting it.")
-        subprocess.run(["bash", os.path.join(HERE, "..", "setup", "start-mt5.sh")], capture_output=True)
+        start_mt5()
         return 0
     gone = missing(folder, robots)
     if not gone:
@@ -335,8 +371,8 @@ def watch():
     with open(WATCH, "w") as f:
         f.write(" ".join(gone) + "\n")
     print(f"ROBOT_NOT_LOADED {' '.join(gone)}: reloading MT5 with its robots (at most once an hour).")
-    with open(os.path.join(BASE, "run.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(os.path.join(BASE, "run.lock"), "a+") as held:
+        lock(held)
         write_files(folder, robots)
         restart_mt5(folder)
     return 0
@@ -365,16 +401,18 @@ def status():
     return 0
 
 
-if __name__ == "__main__":
-    args = sys.argv[1:]
+def main(args):
     if not args:
-        sys.exit(status())
+        return status()
     if args[0] == "apply":
-        sys.exit(apply("--if-changed" in args))
+        return apply("--if-changed" in args)
     if args[0] == "summary":
-        days = int(args[1]) if len(args) > 1 and args[1].isdigit() and 1 <= int(args[1]) <= 90 else 1
-        sys.exit(summary(days))
+        return summary(int(args[1]) if len(args) > 1 and args[1].isdigit() and 1 <= int(args[1]) <= 90 else 1)
     if args[0] == "watch":
-        sys.exit(watch())
+        return watch()
     print(__doc__.strip().split("\n\n")[1])
-    sys.exit(2)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
