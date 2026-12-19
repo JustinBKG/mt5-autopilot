@@ -282,6 +282,7 @@ class NotReadyYet(unittest.TestCase):
         data, err = call("trading_settings", settings=env)
         self.assertFalse(err, "settings are readable even before MT5 is installed")
 
+    @unittest.skipIf(os.name == "nt", "Linux script")
     def test_run_server_falls_back_when_mt5_is_missing(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MT5_")}
         env["MT5_WINEPREFIX"] = "/nonexistent/prefix"
@@ -291,7 +292,7 @@ class NotReadyYet(unittest.TestCase):
         self.assertEqual(len(replies), 2, out.stderr)
         answer = replies[1]["result"]["content"][0]["text"]
         self.assertTrue(answer.startswith("SETUP_NEEDED"), answer)
-        self.assertIn("MT5 is not installed", answer)
+        self.assertIn("MT5 is not installed" if shutil.which("wine") else "Wine is not installed", answer)
 
     def test_messages_give_the_mt5_command(self):
         self.assertIn("mt5 start", call("get_account", state="no_terminal")[0])
@@ -995,7 +996,7 @@ class RobotProfile(unittest.TestCase):
         self.base = root / "lib"
         self.claude = root / "claude"
         self.claude.mkdir()
-        self.env = dict(os.environ, MT5_WINEPREFIX=str(self.prefix), MT5_AUTOTRADE_DIR=str(self.base), CLAUDE_CONFIG_DIR=str(self.claude))
+        self.env = dict(os.environ, MT5_WINEPREFIX=str(self.prefix), MT5_AUTOTRADE_DIR=str(self.base), CLAUDE_CONFIG_DIR=str(self.claude), USER="me")
         library.save(str(self.base), "gold-robot", text="r", executor="robot", symbols=["XAUUSD", "XAGUSD"], timeframe="H4")
         meta = library.get(str(self.base), "gold-robot")
         meta.update(status="active", live={"robot_version": 3, "since": "x"})
@@ -1101,7 +1102,7 @@ class RobotProfile(unittest.TestCase):
         meta = library.get(str(self.base), "gold-robot")
         meta.update(status="finishing", then="retired")
         (self.base / "strategies" / "gold-robot" / "strategy.json").write_text(json.dumps(meta))
-        common = self.prefix / "drive_c" / "users" / os.environ.get("USER", "x") / "AppData" / "Roaming" / "MetaQuotes" / "Terminal" / "Common" / "Files" / "ClaudeMT5"
+        common = self.prefix / "drive_c" / "users" / "me" / "AppData" / "Roaming" / "MetaQuotes" / "Terminal" / "Common" / "Files" / "ClaudeMT5"
         common.mkdir(parents=True)
         out = self.run_py("print(settle_finished()); print(signature(wanted(mt5_folder())[0]))")
         self.assertIn("[]", out, "not finished yet: nothing settled")

@@ -39,7 +39,7 @@ def run(args, timeout=600, **more):
 
 
 def unit():
-    code, out = run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=ROOT, timeout=900)
+    code, out = run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=ROOT, timeout=900, env=dict(os.environ, PYTHONUTF8="1"))
     say(code == 0, "unit tests", out)
 
 
@@ -151,5 +151,6 @@ def claude():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     {"unit": unit, "install": install, "mt5": mt5, "confirm": confirm, "claude": claude}[sys.argv[1]]()
     sys.exit(1 if failed else 0)
