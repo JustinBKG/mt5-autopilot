@@ -17,6 +17,8 @@ SERVER = ROOT / "plugins" / "mt5" / "server" / "mt5_server.py"
 FAKE = Path(__file__).resolve().parent / "fake"
 LIBRARY = ROOT / "plugins" / "mt5" / "server"
 sys.path.insert(0, str(LIBRARY))
+if os.name == "nt":  # these tests are the plugin on Linux, where its Windows Python runs in Wine
+    os.environ["MT5_LINUX_HOME"] = os.environ["USERPROFILE"]
 import library  # noqa: E402
 import robots  # noqa: E402
 
@@ -26,6 +28,8 @@ EMPTY = tempfile.mkdtemp(prefix="mt5-empty-")
 
 def session(messages, state="", fake=True, settings=None):
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH" and not k.startswith(("MT5_", "FAKE_MT5"))}
+    if os.name == "nt":
+        env["MT5_LINUX_HOME"] = env["USERPROFILE"]
     env["FAKE_MT5_STATE"] = state
     env["MT5_AUTOTRADE_DIR"] = EMPTY
     env.update(settings or {})

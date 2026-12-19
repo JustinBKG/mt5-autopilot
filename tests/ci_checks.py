@@ -2,7 +2,7 @@
 with the real MT5, but no trade account. Each check's result is also written as an annotation of the
 run, readable without a GitHub login.
 
-    python tests/ci_windows.py unit | install | mt5 | confirm | claude
+    python tests/ci_checks.py unit | install | mt5 | confirm | claude
 """
 import glob
 import json
@@ -16,12 +16,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "mt5"
-LOCAL = Path(os.environ["LOCALAPPDATA"], "mt5-autopilot")
 failed = []
 
 
 def say(ok, title, text=""):
-    text = text.strip()[-3500:]
+    text = text.strip()[-9000:]
     print(f"{'OK  ' if ok else 'FAIL'} {title}\n{text}\n", flush=True)
     escaped = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
     print(f"::{'notice' if ok else 'error'} title={title}::{escaped or 'ok'}", flush=True)
@@ -128,7 +127,8 @@ def confirm():
 
 
 def claude():
-    code, out = run(["powershell", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"], timeout=600)
+    plain = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}  # GitHub's steps run in PowerShell 7
+    code, out = run(["powershell", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"], timeout=600, env=plain)
     exe = shutil.which("claude") or os.path.join(os.environ["USERPROFILE"], ".local", "bin", "claude.exe")
     say(os.path.exists(exe), "Claude Code installs", out)
     if not os.path.exists(exe):

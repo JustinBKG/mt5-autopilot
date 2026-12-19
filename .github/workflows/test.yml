@@ -11,24 +11,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m unittest discover -s tests
+      - uses: actions/checkout@v5
+      - run: python3 tests/ci_checks.py unit
   windows:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Unit tests
-        run: python tests/ci_windows.py unit
+        run: python tests/ci_checks.py unit
       - name: Install MT5 and Python (install-windows.ps1)
         if: always()
-        run: python tests/ci_windows.py install
+        run: python tests/ci_checks.py install
       - name: Server, MT5 and a compiled robot
         if: always()
-        run: python tests/ci_windows.py mt5
+        run: python tests/ci_checks.py mt5
       - name: The question before each trade
         if: always()
-        run: python tests/ci_windows.py confirm
+        run: python tests/ci_checks.py confirm
       - name: Claude Code starts the plugin's server
         if: always()
-        run: python tests/ci_windows.py claude
+        run: python tests/ci_checks.py claude

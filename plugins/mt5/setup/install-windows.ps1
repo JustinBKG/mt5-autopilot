@@ -4,6 +4,9 @@
 #
 #   powershell -ExecutionPolicy Bypass -File install-windows.ps1
 $ErrorActionPreference = 'Stop'
+# Started from PowerShell 7 (or a program it started), Windows PowerShell inherits a module path that
+# breaks its own commands (Get-FileHash, Get-AuthenticodeSignature): use its own.
+if ($PSVersionTable.PSVersion.Major -le 5) { $env:PSModulePath = "$PSHOME\Modules;$env:ProgramFiles\WindowsPowerShell\Modules" }
 $ProgressPreference = 'SilentlyContinue'   # downloads are many times slower with the progress bar
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
