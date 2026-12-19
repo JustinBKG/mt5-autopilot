@@ -44,6 +44,8 @@ your broker (a **demo** account to start).
 
 ## Quick start (Windows)
 
+> Coming in 0.6.0: the released version (0.5.9) does not work on Windows yet.
+
 The same plugin, with the same commands, limits and unattended trading. You need 64-bit Windows,
 [Claude Code](https://claude.com/claude-code) logged in, and
 [Git for Windows](https://git-scm.com/downloads/win) (Claude Code uses it to ask you before each
@@ -357,7 +359,8 @@ claude --plugin-dir ./plugins/mt5          # try without installing
   `systemctl --user restart mt5-autotrade` (or a reboot).
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
-- Later: Windows (MT5 without Wine) and macOS.
+- Next release (0.6.0): Windows (MT5 without Wine), with the same features as on Ubuntu.
+- Later: macOS.
 
 ## License
 
