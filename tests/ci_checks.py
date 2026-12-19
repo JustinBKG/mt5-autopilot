@@ -103,7 +103,7 @@ def mt5():
     meta = library.save(os.path.join(os.environ["TEMP"], "ci-lib"), "ci-robot", text="Test", executor="robot", symbols=["EURUSD"])
     meta = library.get(os.path.join(os.environ["TEMP"], "ci-lib"), "ci-robot")
     meta.setdefault("robot", {})
-    for title, code, good in [("MetaEditor compiles a robot", ROBOT, True), ("MetaEditor's errors are read", ROBOT + "\nint oops = ;\n", False)]:
+    for title, code, good in [("MetaEditor's errors are read", ROBOT + "\nint oops = ;\n", False), ("MetaEditor compiles a robot", ROBOT, True)]:
         try:
             result = robots.compile_robot(terminal, meta, code, mt5_server.Settings())
             say(result["ok"] is good and bool(result["errors"]) is not good, title, json.dumps(result, indent=1))
