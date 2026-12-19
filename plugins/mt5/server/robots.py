@@ -88,10 +88,14 @@ def _tester_stage(lines):
     for source, message in lines:
         if source == "Network" and "authorized on" in message:
             stage = "Logged in; preparing the test"
+        elif "downloading of" in message and "completed" in message:
+            stage = "Preparing the test"
         elif "history downloaded" in message or "downloading of" in message:
             stage = "Downloading price history: " + message.split(":", 1)[-1].strip()
         elif source == "Tester" and "testing started" in message:
             stage = "Testing"
+        elif source == "Tester" and "last test passed" in message:
+            stage = "Writing the report"
     return stage
 
 
@@ -113,6 +117,15 @@ def _tester_failure(lines):
         return "The price history could not be downloaded: " + history[-1]
     tail = [f"{s}: {m}" for s, m in lines if "bind error" not in m][-4:]
     return "The tester stopped without a report. Its journal ends with: " + " | ".join(tail)
+
+
+def _nothing_tested(lines, model):
+    """MT5 writes a report even when it had nothing to test: the reason, from the tester's own log."""
+    if any("ticks" in m and "cancel" in m for s, m in lines) and model == "real_ticks":
+        return ("MT5 could not download this symbol's real ticks for the period, so nothing was tested. "
+                "Backtest with model ohlc_m1, or a shorter and more recent period.")
+    reasons = [m for s, m in lines if s == "Tester" and re.search(r"no history|error|cannot|not found|stop testing", m, re.I)]
+    return "MT5 tested nothing (0 bars)" + (": " + reasons[-1] if reasons else ": try another period.")
 
 
 def _read_utf16(path):
@@ -271,18 +284,141 @@ def summarize(values):
     }
 
 
-def _agent_log_lines(tester, since):
-    """What the robot printed in the tester: its refusals and errors, newest log only."""
-    logs = [p for p in glob.glob(os.path.join(tester, "Tester", "Agent-*", "logs", "*.log")) if os.path.getmtime(p) >= since - 5]
+def _agent_logs(tester):
+    return glob.glob(os.path.join(tester, "Tester", "Agent-*", "logs", "*.log"))
+
+
+def _log_head(path):
+    with open(path, "rb") as f:
+        return f.read(200)
+
+
+def _agent_mark(tester):
+    """Where the tester's agent logs end now: {file: (size, first bytes)}. A day's log holds every
+    run of the day, and can be very large."""
+    return {path: (os.path.getsize(path), _log_head(path)) for path in _agent_logs(tester)}
+
+
+def _agent_lines(tester, mark):
+    """What the agent logged since the mark. MT5 sometimes empties a log: then it is read from its start."""
+    lines = []
+    for path in _agent_logs(tester):
+        size, head = mark.get(path, (0, b""))
+        if os.path.getsize(path) < size or _log_head(path)[:len(head)] != head:
+            size = 0
+        with open(path, "rb") as f:
+            f.seek(size - size % 2)
+            lines += f.read().decode("utf-16-le", "replace").lstrip("\ufeff").replace("\r", "").splitlines()
+    return lines
+
+
+def _robot_messages(lines):
+    """What the robot printed in the tester: its refusals and errors."""
     refusals, problems = {}, []
-    for path in logs:
-        for line in _read_utf16(path).splitlines():
-            match = re.search(r"ClaudeMT5 REFUSED ([A-Z_]+)", line)
-            if match:
-                refusals[match.group(1)] = refusals.get(match.group(1), 0) + 1
-            elif re.search(r"critical error|array out of range|zero divide|invalid pointer|OnInit|cannot load|failed|stopped because", line, re.I):
-                problems.append(line.split("\t")[-1].strip()[:200])
+    for line in lines:
+        match = re.search(r"ClaudeMT5 REFUSED ([A-Z_]+)", line)
+        if match:
+            refusals[match.group(1)] = refusals.get(match.group(1), 0) + 1
+        elif re.search(r"critical error|array out of range|zero divide|invalid pointer|OnInit|cannot load|failed|stopped because", line, re.I):
+            problems.append(line.split("\t")[-1].strip()[:200])
     return refusals, problems[-10:]
+
+
+# The first days of a period may have no prices (weekend, holidays) without any history missing.
+HISTORY_SLACK = datetime.timedelta(days=10)
+
+
+def check_history(first_day, symbol, start, end):
+    """Refuse, before starting the tester, a period the broker has no prices for. first_day() gives
+    the first day with prices from start on, or None when MT5 cannot tell (not downloaded yet)."""
+    first = first_day()
+    if first is None or first <= start + HISTORY_SLACK:
+        return
+    time.sleep(2)  # MT5 may still be loading: refuse only on the same answer twice
+    if first_day() != first:
+        return
+    if first >= end:
+        raise RobotError("NO_HISTORY", f"The broker has no {symbol} prices from {start} to {end}: they begin on {first}. Choose a period after that day.")
+    raise RobotError("NO_HISTORY", f"The broker's {symbol} prices begin on {first}, after the start asked ({start}). Backtest again from {first} or later.")
+
+
+def _history_note(lines, symbol, start):
+    """The tester needs one-minute prices, which can begin later than the daily ones checked before."""
+    for line in lines:
+        match = re.search(re.escape(symbol) + r": history synchronized from (\d{4})\.(\d\d)\.(\d\d)", line)
+        if match:
+            first = datetime.date(*map(int, match.groups()))
+            if first > start + HISTORY_SLACK:
+                return f"The tester's {symbol} prices begin on {first}: nothing was tested from {start} to that day."
+    return None
+
+
+def _test_seconds(lines):
+    """How long the test itself took, from the tester's journal (without starting and downloads)."""
+    for source, message in reversed(lines):
+        match = re.search(r"last test passed .* in (\d+):(\d+):(\d+(?:\.\d+)?)", message)
+        if source == "Tester" and match:
+            hours, minutes, seconds = match.groups()
+            return round(int(hours) * 3600 + int(minutes) * 60 + float(seconds), 3)
+    return None
+
+
+def estimate(timings, sid, symbol, model, start, end):
+    """(seconds in all, seconds of the test itself) expected from earlier backtests with this model,
+    or None. The test grows with the period; starting MT5 does not. Best guide: the same strategy on
+    the same symbol, then the same symbol, then any."""
+    runs = [t for t in timings if t["model"] == model]
+    if not runs:
+        return None
+    best = max(runs, key=lambda t: ((t["strategy"] == sid) + 1 if t["symbol"] == symbol else 0, t["run"] or ""))
+    recent = sorted(runs, key=lambda t: t["run"] or "")[-5:]
+    starting = sorted(t["seconds"] - t["test_seconds"] for t in recent)[len(recent) // 2]
+    test = best["test_seconds"] / best["days"] * (end - start).days
+    return starting + test, test
+
+
+def _duration(seconds):
+    if seconds < 60:
+        return f"{max(5, 5 * round(seconds / 5))} s"
+    return f"{round(seconds / 60)} min"
+
+
+class _Progress:
+    """The messages of a running backtest: its stage, and the time left when it can be told."""
+
+    def __init__(self, say, expected):
+        self.say, self.expected = say, expected
+        self.started, self.download = time.time(), None
+        self.stage, self.said_at = None, 0
+
+    def left(self, stage, now):
+        percent = re.search(r"(\d+)%", stage)
+        if percent:
+            done = int(percent.group(1))
+            if self.download is None:
+                self.download = (done, now)
+            first, since = self.download
+            if done <= first:
+                return None
+            return (100 - done) * (now - since) / (done - first) + (self.expected[1] if self.expected else 0)
+        if stage.startswith("Downloading"):
+            return None
+        if not self.expected:
+            return None
+        if self.download:  # the time spent downloading was not in the estimate
+            return None
+        return self.expected[0] - (now - self.started)
+
+    def update(self, stage):
+        now = time.time()
+        if stage == self.stage and now - self.said_at < 10:
+            return
+        left = self.left(stage, now)
+        text = stage + (f" (about {_duration(left)} left)" if left and left > 0 else "")
+        if stage != self.stage or (left and left > 0):
+            self.say(text)
+            self.said_at = now
+        self.stage = stage
 
 
 def _watch_tester(tester, ini, htm, timeout, progress):
@@ -294,13 +430,10 @@ def _watch_tester(tester, ini, htm, timeout, progress):
                                 cwd=tester, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as err:
         raise RobotError("TOOL_MISSING", f"The tester copy of MT5 could not be started ({err}). Is MT5 installed (mt5 install)?")
-    deadline, stopped_at, said = time.time() + timeout, None, None
+    deadline, stopped_at = time.time() + timeout, None
     while not os.path.exists(htm):
         lines = _journal_since(mark)
-        stage = _tester_stage(lines)
-        if stage != said:
-            progress(stage)
-            said = stage
+        progress.update(_tester_stage(lines))
         if proc.poll() is not None:
             stopped_at = stopped_at or time.time()
             starts = sum("started for" in m for s, m in lines)
@@ -311,18 +444,21 @@ def _watch_tester(tester, ini, htm, timeout, progress):
             stopped_at = None
         if time.time() > deadline:
             proc.kill()
-            raise RobotError("TIMEOUT", f"The backtest took more than {timeout // 60} minutes and was stopped (last: {said}). Try a shorter period.")
+            raise RobotError("TIMEOUT", f"The backtest took more than {timeout // 60} minutes and was stopped (last: {progress.stage}). Try a shorter period.")
         time.sleep(2)
 
 
-def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeout=900, progress=None):
-    """Run the robot's .ex5 in the tester copy and read its report. progress(text) hears each stage."""
+def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeout=900, progress=None, timings=(), first_day=None):
+    """Run the robot's .ex5 in the tester copy and read its report. progress(text) hears each stage;
+    timings (library.timings) give the time left; first_day: see check_history."""
     install, mql5, tester = paths(terminal)
     ex5 = os.path.join(mql5, "Experts", FOLDER, meta["id"] + ".ex5")
     if not os.path.exists(ex5):
         raise RobotError("NOT_COMPILED", f"Strategy {meta['id']}'s robot is not compiled: compile_robot first.")
     if not os.path.exists(os.path.join(tester, "terminal64.exe")):
         raise RobotError("TESTER_NOT_READY", f"The tester copy of MT5 ({tester}) is missing. Restart Claude Code: the plugin makes it when it starts.")
+    if first_day:
+        check_history(first_day, symbol, start, end)
     lock = os.path.join(tester, "claude-backtest.lock")
     if os.path.exists(lock) and time.time() - os.path.getmtime(lock) < timeout + 60:
         raise RobotError("BACKTEST_BUSY", "Another backtest is running. Wait for it to finish.")
@@ -361,17 +497,22 @@ def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeou
         ]
         with open(ini, "w", encoding="ascii", newline="\r\n") as f:
             f.write("\n".join(lines) + "\n")
-        mark = _journal_mark(tester)
+        mark, agent_mark = _journal_mark(tester), _agent_mark(tester)
+        tester_mark = _journal_mark(os.path.join(tester, "Tester"))
+        expected = estimate(timings, meta["id"], symbol, model, start, end)
         started = time.time()
         htm = report + ".htm"
-        _watch_tester(tester, ini, htm, timeout, progress or (lambda text: None))
+        _watch_tester(tester, ini, htm, timeout, _Progress(progress or (lambda text: None), expected))
         if not os.path.exists(htm):
-            refusals, problems = _agent_log_lines(tester, started)
+            refusals, problems = _robot_messages(_agent_lines(tester, agent_mark))
             raise RobotError("BACKTEST_FAILED", " | ".join(problems) if problems else _tester_failure(_journal_since(mark)))
         time.sleep(1)
-        values = _report_values(_read_utf16(htm))
-        refusals, problems = _agent_log_lines(tester, started)
-        return {
+        summary = summarize(_report_values(_read_utf16(htm)))
+        if summary["bars"] == 0:
+            raise RobotError("BACKTEST_FAILED", _nothing_tested(_journal_since(tester_mark), model))
+        agent = _agent_lines(tester, agent_mark)
+        refusals, problems = _robot_messages(agent)
+        result = {
             "symbol": symbol,
             "timeframe": meta["timeframe"],
             "from": start.isoformat(),
@@ -380,10 +521,16 @@ def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeou
             "deposit": deposit,
             "currency": account.currency,
             "seconds": round(time.time() - started),
-            "summary": summarize(values),
+            "estimated_seconds": round(expected[0]) if expected else None,
+            "test_seconds": _test_seconds(_journal_since(mark)),
+            "summary": summary,
             "guard_refusals": refusals,
             "robot_problems": problems,
         }
+        note = _history_note(agent, symbol, start)
+        if note:
+            result["history_note"] = note
+        return result
     finally:
         try:
             os.remove(lock)

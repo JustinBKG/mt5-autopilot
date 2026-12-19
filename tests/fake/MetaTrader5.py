@@ -6,6 +6,7 @@ rejects orders), no_answer (order_send returns None), market_closed (order_check
 losing (open positions are 600 USD down: equity 9400 on a 10000 balance).
 Every order_send request is appended, as JSON, to the file FAKE_MT5_LOG if set.
 """
+import datetime
 import json
 import os
 from collections import namedtuple
@@ -123,6 +124,16 @@ def copy_rates_from_pos(symbol, timeframe, start, count):
     if "short_history" in STATE:
         count = min(count, 30)
     return series(count)
+
+
+def copy_rates_range(symbol, timeframe, start, end):
+    """Daily candles. FAKE_HISTORY_FROM is the broker's first day (like MT5, a period before it gives
+    that first candle), or "unknown": not downloaded, MT5 gives None."""
+    first = os.environ.get("FAKE_HISTORY_FROM", "2018-01-01")
+    if first == "unknown":
+        return None
+    begin = max(start, datetime.datetime.fromisoformat(first + "T00:00:00+00:00"))
+    return [{"time": int(begin.timestamp())}]
 
 
 def history_deals_get(start, end):

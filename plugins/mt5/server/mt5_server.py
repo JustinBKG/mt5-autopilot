@@ -29,7 +29,7 @@ import library  # the strategy library, next to this file
 import robots   # compiling and backtesting robot strategies
 
 SERVER_NAME = "mt5"
-SERVER_VERSION = "0.5.6"
+SERVER_VERSION = "0.5.7"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 ENVIRONMENTS = {0: "demo", 1: "contest", 2: "live"}
@@ -1252,7 +1252,17 @@ def backtest_robot(args):
     deposit = args.get("deposit") or round(acc.balance) or 10000
     if isinstance(deposit, bool) or not isinstance(deposit, (int, float)) or not 10 <= deposit <= 100000000:
         raise ToolError("INVALID_REQUEST", "deposit is a number from 10 to 100000000.")
-    result = library_call(robots.backtest, terminal, acc, meta, symbol, start, end, model, int(deposit), progress=send_progress)
+    ensure_symbol(lib, symbol)
+
+    def first_day():
+        utc = datetime.timezone.utc
+        days = rows(lib.copy_rates_range(symbol, lib.TIMEFRAME_D1, datetime.datetime(start.year, start.month, start.day, tzinfo=utc),
+                                         datetime.datetime(end.year, end.month, end.day, tzinfo=utc)))
+        return datetime.datetime.fromtimestamp(int(days[0]["time"]), utc).date() if days else None
+
+    send_progress("Checking the price history")
+    result = library_call(robots.backtest, terminal, acc, meta, symbol, start, end, model, int(deposit), progress=send_progress,
+                          timings=library.timings(settings.library), first_day=first_day)
     meta = library_call(library.record_backtest, settings.library, meta["id"], result)
     result.update(strategy=meta["id"], status=meta["status"], robot_version=meta["robot"]["version"], rules_version=meta["version"],
                   note="A backtest is the past, with the tester's assumptions (spread, fills): it does not predict results. Few trades say little. Compare versions with list_strategies (ids).")

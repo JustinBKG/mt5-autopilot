@@ -1,5 +1,6 @@
 """End-to-end tests: start the server as Claude Code would (one process, MCP on stdin/stdout),
 with tests/fake/MetaTrader5.py in place of the real package."""
+import datetime
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "plugins" / "mt5" / "server" / "mt5_server.py"
@@ -15,6 +17,7 @@ FAKE = Path(__file__).resolve().parent / "fake"
 LIBRARY = ROOT / "plugins" / "mt5" / "server"
 sys.path.insert(0, str(LIBRARY))
 import library  # noqa: E402
+import robots  # noqa: E402
 
 # Every server runs with an empty strategy library unless a test gives one (never the user's own).
 EMPTY = tempfile.mkdtemp(prefix="mt5-empty-")
@@ -862,12 +865,68 @@ class Robots(unittest.TestCase):
         replies = session([INIT, INITIALIZED, ask], settings=env)
         notes = [r["params"] for r in replies if r.get("method") == "notifications/progress"]
         self.assertTrue(notes and all(n["progressToken"] == "t1" for n in notes), replies)
-        self.assertEqual(notes[0]["message"], "Starting the tester copy of MT5")
+        self.assertEqual([n["message"] for n in notes[:2]], ["Checking the price history", "Starting the tester copy of MT5"])
         self.assertFalse(replies[-1]["result"].get("isError"), replies[-1])
         # a tester copy with no account stops at once: say so, and how to fix it
         text, err = self.run_calls([("backtest_robot", {"id": "ema-robot"})], FAKE_TESTER="nologin", DISPLAY=":99")[0]
         self.assertTrue(err and text.startswith("BACKTEST_FAILED"), text)
         self.assertIn("mt5 login", text)
+
+    def test_backtest_checks_the_price_history_first(self):
+        self.compile()
+        ask = [("backtest_robot", {"id": "ema-robot", "from": "2026-01-01", "to": "2026-06-01"})]
+        for first, words in [("2026-03-02", "from 2026-03-02 or later"), ("2026-09-01", "after that day")]:
+            text, err = self.run_calls(ask, FAKE_HISTORY_FROM=first)[0]
+            self.assertTrue(err and text.startswith("NO_HISTORY"), text)
+            self.assertIn(words, text)
+        self.assertFalse((self.tester / "args.txt").exists(), "refused before the tester starts")
+        for first in ("2026-01-05", "unknown"):  # a holiday; not downloaded yet
+            data, err = self.run_calls(ask, FAKE_HISTORY_FROM=first)[0]
+            self.assertFalse(err, data)
+            self.assertNotIn("history_note", data)
+        data, err = self.run_calls(ask, FAKE_M1_FROM="2026.04.01")[0]
+        self.assertFalse(err, data)
+        self.assertIn("2026-04-01", data["history_note"])
+
+    def test_a_report_of_nothing_is_a_failure(self):
+        self.compile()
+        for model, words in [("real_ticks", "ohlc_m1"), ("ohlc_m1", "no history data")]:
+            text, err = self.run_calls([("backtest_robot", {"id": "ema-robot", "model": model})], FAKE_TESTER="noticks")[0]
+            self.assertTrue(err and text.startswith("BACKTEST_FAILED"), text)
+            self.assertIn(words, text)
+        self.assertEqual(library.get(self.base, "ema-robot")["status"], "draft", "not tested")
+
+    def test_backtest_time_estimate_and_only_this_runs_messages(self):
+        self.compile()
+        ask = [("backtest_robot", {"id": "ema-robot", "from": "2026-01-01", "to": "2026-06-01"})]
+        first, _ = self.run_calls(ask)[0]
+        self.assertEqual((first["estimated_seconds"], first["test_seconds"]), (None, 1.5))
+        second, _ = self.run_calls(ask)[0]
+        self.assertEqual(second["estimated_seconds"], first["seconds"])
+        self.assertEqual(second["guard_refusals"], {"VOLUME_LIMIT": 1}, "not the earlier run's too")
+
+    def test_estimate_and_time_left(self):
+        day = datetime.date(2026, 1, 1)
+        run = {"strategy": "a", "symbol": "EURUSD", "model": "ohlc_m1", "run": "1", "seconds": 30, "test_seconds": 10, "days": 100}
+        other = dict(run, strategy="b", symbol="XAUUSD", run="2", seconds=70, test_seconds=50)
+        ask = lambda sid, symbol, model="ohlc_m1", days=200: robots.estimate([run, other], sid, symbol, model, day, day + datetime.timedelta(days=days))
+        self.assertEqual(ask("a", "EURUSD"), (40, 20))
+        self.assertEqual(ask("new", "XAUUSD"), (120, 100))
+        self.assertIsNone(ask("a", "EURUSD", "real_ticks"))
+        said = []
+        with mock.patch.object(robots.time, "time") as clock:
+            clock.return_value = 1000
+            progress = robots._Progress(said.append, (40, 20))
+            for now, stage in [(1000, "Starting"), (1010, "Testing"), (1012, "Testing"), (1021, "Testing"), (1045, "Testing")]:
+                clock.return_value = now
+                progress.update(stage)
+            progress = robots._Progress(said.append, None)
+            for now, stage in [(1000, "Downloading price history: 20% history downloaded"), (1010, "Downloading price history: 40% history downloaded"), (1040, "Testing")]:
+                clock.return_value = now
+                progress.update(stage)
+        self.assertEqual(said, ["Starting (about 40 s left)", "Testing (about 30 s left)", "Testing (about 20 s left)",
+                                "Downloading price history: 20% history downloaded",
+                                "Downloading price history: 40% history downloaded (about 30 s left)", "Testing"])
 
     def test_activation_needs_a_backtest(self):
         text, _ = self.run_calls([("set_strategy_status", {"id": "ema-robot", "status": "active"})])[0]

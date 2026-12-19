@@ -47,13 +47,14 @@ Call `compile_robot` with the whole code. On errors, fix them (the line numbers 
 
 ## 4. Backtest
 
-Ask the user the period (suggest the last 6 to 12 months) and the deposit (suggest their balance), then call `backtest_robot`. It takes 30 seconds to a few minutes; the first run on a symbol also downloads its price history.
+Ask the user the period (suggest the last 6 to 12 months) and the deposit (suggest their balance), then call `backtest_robot`. It takes 30 seconds to a few minutes; the first run on a symbol also downloads its price history. After a first backtest with the same `model`, the progress also shows the time left. `NO_HISTORY` means the broker's prices begin later than the period: propose the day it gives.
 
 Report plainly, in the account currency: net profit, profit factor, max drawdown, number of trades, win rate, and what the Guard refused (`guard_refusals`: for example `VOLUME_LIMIT` means the strategy's size is over `max_volume`). Then say what it means, honestly:
 - Under about 30 trades: too few to say anything.
 - A profit factor under 1 loses money; a deep drawdown can wipe an account even when the end result is positive.
 - A backtest is the past with the tester's spread and fills. It does not predict results.
 - Tweaking the rules until the past looks good (overfitting) usually fails on new prices: suggest checking a second, separate period instead.
+- `history_note`, when present, means part of the period had no prices: say which days were really tested.
 - `robot_problems` lists errors the robot printed: fix the code.
 
 Compare with earlier versions when there are any (`list_strategies` with `ids`: `backtests`).

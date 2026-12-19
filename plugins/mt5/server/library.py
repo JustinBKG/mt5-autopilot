@@ -18,6 +18,7 @@ Rules kept here:
     A strategy activated on the same symbol meanwhile waits for them (symbol_busy).
 """
 import datetime
+import glob
 import json
 import os
 import re
@@ -375,6 +376,21 @@ def backtests(base, sid):
                 except (OSError, ValueError):
                     continue
                 out.append({k: data.get(k) for k in ("run", "robot_version", "rules_version", "symbol", "timeframe", "from", "to", "model", "deposit", "summary")})
+    return out
+
+
+def timings(base):
+    """How long earlier backtests took, for all strategies: to estimate the next one."""
+    out = []
+    for path in glob.glob(os.path.join(glob.escape(_strategies(base)), "*", "backtests", "*.json")):
+        try:
+            data = _read_json(path)
+            days = (datetime.date.fromisoformat(data["to"]) - datetime.date.fromisoformat(data["from"])).days
+            if days > 0 and data["test_seconds"] is not None:
+                out.append({"strategy": os.path.basename(os.path.dirname(os.path.dirname(path))), "days": days,
+                            **{k: data[k] for k in ("run", "symbol", "model", "seconds", "test_seconds")}})
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # from before 0.5.7, or damaged
     return out
 
 

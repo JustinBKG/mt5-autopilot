@@ -273,6 +273,7 @@ strategies. Robots need no AI at all once built.
 | MT5 is logged out after a restart | `mt5 login` again: it ends by checking that MT5 logs in by itself after a restart |
 | MT5 stops by itself while starting (VPS) | Too little memory: add swap (`mt5 install` offers it), or use a VPS with more RAM |
 | `NOT_LOGGED_IN` | `mt5 login` |
+| `NO_HISTORY` | The broker's prices begin after the period's start: backtest from the day the message gives |
 | `BACKTEST_FAILED` | The message gives the tester's own reason. No saved account: `mt5 login`. History errors: try a shorter or more recent period |
 | `SYMBOL_NOT_FOUND` | Use `list_symbols`: brokers often add suffixes (`EURUSDm`) |
 | MT5 stays grey and does not answer | A background installer (Microsoft WebView2) can hang under Wine; close MT5, then `mt5 start` again |
@@ -317,12 +318,17 @@ claude --plugin-dir ./plugins/mt5          # try without installing
   server now uses MT5's screen, without which the tester copy stopped at once. A backtest shows its
   progress (starting, logged in, downloading history, testing), stops waiting as soon as the tester
   has stopped, and says why from the tester's own journal.
-- **0.5.6** (this version): `mt5 login` finds more brokers in a new MT5: it tries several forms of
+- **0.5.6**: `mt5 login` finds more brokers in a new MT5: it tries several forms of
   the name in the server (`ICMarketsSC-Demo`: "ICMarketsSC", "IC Markets SC", "IC Markets"...), and
   searches again when MT5 closes itself for an update during the search. Tested on 28 brokers'
   server names; found 24, among them Exness, IC Markets, Pepperstone, XM, HFM, FBS, RoboForex,
   Alpari, FxPro, Tickmill, Admirals, Octa, FTMO, Vantage, OANDA, Deriv, Darwinex and Eightcap. For
   the others (e.g. Ava, Axi, LiteFinance, InstaForex), it says how to search once by hand.
+- **0.5.7** (this version): a backtest shows about how long is left, from your earlier backtests
+  and the download's progress. Before starting, it checks that the broker has prices for the period,
+  and gives the first day available if not. `guard_refusals` and `robot_problems` count only this
+  run, no longer the day's earlier ones. A test in which MT5 had no prices (often `real_ticks`) is
+  now a failure with its reason, instead of a result with 0 trades that made the robot "tested".
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.

@@ -4,7 +4,8 @@
         an error for each line containing "oops", else a .ex5; the log in UTF-16 like MetaEditor's
     mt5_exec.py terminal64.exe /portable /config:<ini>
         a journal, a report (UTF-16 HTML) as the tester writes it, and an agent log with one guard
-        refusal; with FAKE_TESTER=nologin, only the journal of a copy that has no account and stops
+        refusal; with FAKE_TESTER=nologin, only the journal of a copy that has no account and stops;
+        with FAKE_TESTER=noticks, a report of 0 bars
 """
 import os
 import sys
@@ -43,7 +44,8 @@ if exe == "terminal64.exe":
     if os.environ.get("FAKE_TESTER") == "nologin":
         journal(folder, ("Terminal", "exit with code 0"), ("Terminal", "shutdown with 10053"))
         sys.exit(0)
-    journal(folder, ("Network", "'5012345': authorized on Broker-Demo"), ("Tester", "automatic testing started"))
+    journal(folder, ("Network", "'5012345': authorized on Broker-Demo"), ("Tester", "automatic testing started"),
+            ("Tester", 'last test passed with result "successfully finished" in 0:00:01.500'))
     rows = {
         "Expert": settings["Expert"], "Symbol": settings["Symbol"], "Initial Deposit": "500.00",
         "History Quality": "100%", "Bars": "3 143", "Total Net Profit": "-28.91", "Gross Profit": "39.45",
@@ -52,13 +54,20 @@ if exe == "terminal64.exe":
         "Recovery Factor": "-0.65", "Sharpe Ratio": "-5.00", "Total Trades": "57",
         "Profit Trades (% of total)": "12 (21.05%)", "Long Trades (won %)": "28 (10.71%)",
     }
+    if os.environ.get("FAKE_TESTER") == "noticks":  # like MT5: nothing tested, and a report all the same
+        rows.update({"Bars": "0", "Total Trades": "0", "History Quality": "n/a"})
+        journal(os.path.join(folder, "Tester"), ("Tester", "EURUSD: preliminary downloading of history ticks canceled"),
+                ("Tester", "no history data, stop testing"))
     page = "<html><body><table>" + "".join(f"<tr><td nowrap>{k}:</td>\r\n<td nowrap><b>{v}</b></td></tr>" for k, v in rows.items()) + "</table></body></html>"
     with open(os.path.join(folder, settings["Report"] + ".htm"), "w", encoding="utf-16") as f:
         f.write(page)
     logs = os.path.join(folder, "Tester", "Agent-127.0.0.1-3000", "logs")
     os.makedirs(logs, exist_ok=True)
-    with open(os.path.join(logs, "20261211.log"), "w", encoding="utf-16") as f:
-        f.write("CS\t0\t10:00:00.000\tTest\t2026.09.03 09:00:00   ClaudeMT5 REFUSED VOLUME_LIMIT: 0.50 lots is over max_volume 0.10\r\n")
+    log = os.path.join(logs, "20261211.log")  # like MT5's: one file a day, each run added to it
+    with open(log, "ab") as f:
+        f.write("".join(line + "\r\n" for line in (
+            "CS\t0\t10:00:00.000\tHistory\t" + settings["Symbol"] + ": history synchronized from " + os.environ.get("FAKE_M1_FROM", "2018.01.01") + " to 2026.12.01",
+            "CS\t0\t10:00:00.000\tTest\t2026.09.03 09:00:00   ClaudeMT5 REFUSED VOLUME_LIMIT: 0.50 lots is over max_volume 0.10")).encode("utf-16-le"))
     sys.exit(0)
 
 sys.exit(f"unknown program {exe}")
