@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1238,6 +1239,35 @@ class Mt5Command(unittest.TestCase):
         dev = self.fake_copy("dev/mt5", "0.10.0", "dev")
         recorded.write_text(f"{dev}\n")
         self.assertEqual(self.run_cli("where", program=launcher).stdout.strip(), "dev-where")
+
+    def test_runner_follows_an_update(self):
+        cache = Path(self.home.name, ".claude/plugins/cache/bonkoungou/mt5")
+
+        def install(version):
+            shutil.copytree(ROOT / "plugins" / "mt5", cache / version, ignore=shutil.ignore_patterns("__pycache__"))
+            manifest = cache / version / ".claude-plugin/plugin.json"
+            manifest.write_text(re.sub(r'"version": "[^"]*"', f'"version": "{version}"', manifest.read_text()))
+            return cache / version
+
+        def run(root):
+            """The loop's first seconds, and the log it wrote."""
+            logs = Path(self.home.name, ".mt5-autotrade/logs")
+            shutil.rmtree(logs, ignore_errors=True)
+            subprocess.run(["timeout", "6", "bash", str(root / "scripts/autotrade.sh"), "run"], capture_output=True, env=dict(self.env, USER="me"), timeout=30)
+            return "".join(p.read_text() for p in logs.glob("*.log"))
+
+        old = install("1.9.0")
+        self.run_cli("link", program=old / "scripts/mt5")
+        log = run(old)
+        self.assertEqual((log.count("started"), "updated" in log), (1, False), log)
+        new = install("1.10.0")
+        log = run(old)
+        self.assertIn("plugin updated from 1.9.0 to 1.10.0", log)
+        self.assertEqual((log.count("runner 1.9.0 started"), log.count("runner 1.10.0 started")), (1, 1), log)
+        # an update not fully there yet does not replace a runner that works
+        (new / "scripts/autotrade.sh").write_text("case x in")
+        log = run(old)
+        self.assertEqual((log.count("started"), "updated" in log), (1, False), log)
 
     def test_quiet_link_only_records(self):
         self.run_cli("link", "--quiet")

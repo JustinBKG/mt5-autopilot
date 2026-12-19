@@ -118,6 +118,23 @@ ROBOT_STOP="${MT5_WINEPREFIX:-$HOME/.mt5}/drive_c/users/$USER/AppData/Roaming/Me
 
 mt5_running() { pgrep -f 'MetaTrader 5.terminal64\.exe' >/dev/null; }
 
+version_of() { sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$1/.claude-plugin/plugin.json" 2>/dev/null | head -n 1; }
+VERSION="$(version_of "$PLUGIN_ROOT")"
+
+# After a plugin update, the running loop is still the old version: go on as the new one, in the
+# same process (the service sees no restart). The "mt5" launcher finds the newest installed copy.
+follow_update() {
+  local launcher="$HOME/.local/bin/mt5" root new
+  [ -x "$launcher" ] || return 0
+  root="$("$launcher" where 2>/dev/null)" || return 0
+  new="$(version_of "$root")"
+  [ -n "$new" ] && [ "$new" != "$VERSION" ] || return 0
+  [ "$(printf '%s\n%s\n' "$VERSION" "$new" | sort -V | tail -n 1)" = "$new" ] || return 0
+  bash -n "$root/scripts/autotrade.sh" 2>/dev/null || return 0  # still being installed: next time
+  log "plugin updated from $VERSION to $new: the runner goes on with the new version."
+  exec "$launcher" autotrade run
+}
+
 # The first reason a check would not run now, with its fix; nothing when everything is ready.
 not_ready() {
   if [ -e "$STOP" ]; then echo "the emergency stop is on. Fix: mt5 resume"; return; fi
@@ -192,10 +209,10 @@ FAILED
 
 case "${1:-}" in
   run)
-    log "runner started: a check $AFTER_CLOSE s after each candle close of the active Claude strategies"
+    log "runner $VERSION started: a check $AFTER_CLOSE s after each candle close of the active Claude strategies"
     # Every minute it reads the library again, so strategies activated, paused or changed meanwhile
     # count from their next candle close, without restarting anything.
-    target="" due="" idle="" watched=0
+    target="" due="" idle="" watched=0 looked=0
     while true; do
       # Robots activated or paused since: restart MT5 with exactly the active ones.
       out="$("${ROBOTS[@]}" apply --if-changed 2>&1)" && [ -n "$out" ] && log "$out"
@@ -210,6 +227,8 @@ case "${1:-}" in
         target=""
         continue
       fi
+      # Every 5 minutes, between checks: a newer version of the plugin takes over.
+      if (( now - looked >= 300 )); then looked="$now"; follow_update; fi
       read -r at ids < <(next_check) || true
       if [ -z "${at:-}" ]; then
         [ -z "$idle" ] && { log "waiting: no Claude strategy is active (mt5 strategy list)"; echo none >"$DIR/next-check"; }

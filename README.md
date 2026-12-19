@@ -329,8 +329,11 @@ claude --plugin-dir ./plugins/mt5          # try without installing
   and gives the first day available if not. `guard_refusals` and `robot_problems` count only this
   run, no longer the day's earlier ones. A test in which MT5 had no prices (often `real_ticks`) is
   now a failure with its reason, instead of a result with 0 trades that made the robot "tested".
-- **0.5.8** (this version): MT5 no longer restarts every night when robots run. MT5 starts a new
+- **0.5.8**: MT5 no longer restarts every night when robots run. MT5 starts a new
   journal at midnight, and the runner, reading only that one, thought the robots were not loaded.
+- **0.5.9** (this version): the background runner follows plugin updates by itself, within 5 minutes
+  and between checks. A runner started by an older version needs one last
+  `systemctl --user restart mt5-autotrade` (or a reboot).
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.
