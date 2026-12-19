@@ -282,7 +282,7 @@ class NotReadyYet(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MT5_")}
         env["MT5_WINEPREFIX"] = "/nonexistent/prefix"
         text = json.dumps(INIT) + "\n" + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_account", "arguments": {}}}) + "\n"
-        out = subprocess.run(["bash", str(ROOT / "plugins/mt5/scripts/run-server.sh")], input=text, capture_output=True, text=True, env=env, timeout=60)
+        out = subprocess.run([str(ROOT / "plugins/mt5/scripts/run-server")], input=text, capture_output=True, text=True, env=env, timeout=60)
         replies = [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
         self.assertEqual(len(replies), 2, out.stderr)
         answer = replies[1]["result"]["content"][0]["text"]
@@ -974,6 +974,7 @@ class Robots(unittest.TestCase):
 ROBOTS_CLI = ROOT / "plugins" / "mt5" / "scripts" / "robots.py"
 
 
+@unittest.skipIf(os.name == "nt", "Linux scripts")
 class RobotProfile(unittest.TestCase):
     """scripts/robots.py: the chart profile and start settings MT5 is started with."""
 
@@ -1168,6 +1169,7 @@ class ConfirmHook(unittest.TestCase):
 MT5_CLI = ROOT / "plugins" / "mt5" / "scripts" / "mt5"
 
 
+@unittest.skipIf(os.name == "nt", "Linux scripts")
 class Mt5Command(unittest.TestCase):
     """The short "mt5" command and its launcher in ~/.local/bin, with a throwaway HOME."""
 
@@ -1309,6 +1311,7 @@ class Manifests(unittest.TestCase):
             self.assertRegex(path.read_text(), re.compile(r"^---\ndescription: .+\n", re.M), path.name)
 
 
+@unittest.skipIf(os.name == "nt", "Linux scripts")
 class Screen(unittest.TestCase):
     """PC or VPS: only a machine with a display manager waits for a desktop login."""
 

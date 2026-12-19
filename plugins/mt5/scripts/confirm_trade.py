@@ -10,7 +10,7 @@ AND this Claude Code was started by the plugin's runner, scripts/autotrade.sh, w
 MT5_AUTONOMOUS_RUN=1. Then the trade is allowed without a dialog, since nobody is there
 to answer it; the server's limits still apply.
 
-Runs with the system's Linux python3, standard library only.
+Started by confirm-trade, next to it. Standard library only.
 """
 import json
 import os

@@ -3,6 +3,8 @@ description: Check the whole MT5 setup (install, login, trading, unattended trad
 allowed-tools: Bash(ls:*), Bash(find:*), Bash(wine --version), Bash(command -v:*), Bash(bash ${CLAUDE_PLUGIN_ROOT}/scripts/mt5 link), Bash(bash ${CLAUDE_PLUGIN_ROOT}/scripts/mt5 status)
 ---
 
+**On Windows** (no WSL), skip the checks and the table below. Call `terminal_status`: its message gives the next step. If the mt5 tools are not there at all, the next step is, in PowerShell: `powershell -ExecutionPolicy Bypass -File "${CLAUDE_PLUGIN_ROOT}\setup\install-windows.ps1"`, then log in to MT5 and restart Claude Code. Trading from Claude also needs Git for Windows (https://git-scm.com/downloads/win), which runs the question before each trade. Unattended trading is not available on Windows yet. Answer with the same kind of checklist.
+
 Check where the user is in the setup, without installing or changing anything except step 1, and tell them **the one next step**.
 
 ## Checks, in order

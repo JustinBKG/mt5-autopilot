@@ -238,7 +238,7 @@ of them. Add a stdio server like this, in your client's own MCP settings format:
 {
   "mt5": {
     "command": "bash",
-    "args": ["/path/to/mt5-autopilot/plugins/mt5/scripts/run-server.sh"],
+    "args": ["/path/to/mt5-autopilot/plugins/mt5/scripts/run-server"],
     "env": { "MT5_ALLOW_TRADING": "false" }
   }
 }
@@ -266,7 +266,7 @@ strategies. Robots need no AI at all once built.
 
 | Symptom | Fix |
 |---|---|
-| `/mcp` shows mt5 failed | Run `bash "$(mt5 where)/scripts/run-server.sh"` in a terminal: it prints what is missing |
+| `/mcp` shows mt5 failed | Run `bash "$(mt5 where)/scripts/run-server"` in a terminal: it prints what is missing |
 | `MT5_NOT_CONNECTED` (IPC timeout) | MT5 is closed, or a window inside MT5 waits for an answer (for example "Open an account"): `mt5 start`, or look with `mt5 screen` |
 | `mt5 login` fails, or MT5 says "Invalid account" | It shows MT5's own message. "Invalid account": the password, the account number or the server is wrong; an account exists on one server only, so copy the server exactly from your broker's page |
 | `mt5 login` says MT5 does not know the server | A new MT5 knows only MetaQuotes' servers. In MT5 (`mt5 screen` on a VPS): File > Open an Account, type your broker's name, "Find your company", then Cancel. Then `mt5 login` again |

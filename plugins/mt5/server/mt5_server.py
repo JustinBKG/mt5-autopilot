@@ -5,7 +5,7 @@ Speaks the Model Context Protocol (JSON-RPC 2.0, one message per line) on
 stdin/stdout, and reads and trades a MetaTrader 5 terminal through MetaQuotes'
 official `MetaTrader5` Python package. That package exists only for Windows
 Python, so on Linux this file runs under Windows Python inside Wine (see
-scripts/run-server.sh). It depends on nothing but the standard library and
+scripts/run-server). It depends on nothing but the standard library and
 MetaTrader5, so there is little to install under Wine and little to review.
 
 Trading is off unless the plugin's allow_trading setting is on, and every
@@ -62,8 +62,20 @@ _lib = None
 MT5_COMMAND_NOTE = " (If the user's terminal says \"mt5: command not found\", they run /mt5:setup in Claude Code first, then open a new terminal.)"
 
 
-def setup_step(problem, step):
+def setup_step(problem, step, windows):
+    """The message for something not ready: windows is the step on Windows, which has no mt5 command."""
+    if library.WINDOWS:
+        return f"{problem} Next step for the user: {windows}"
     return f"{problem} Next step for the user: {step}{MT5_COMMAND_NOTE}"
+
+
+def windows_install():
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "setup", "install-windows.ps1")
+    return (f'in PowerShell, `powershell -ExecutionPolicy Bypass -File "{script}"` (installs MT5 if needed and the plugin\'s own Python, '
+            "a few minutes), then log in to their account in MT5, then restart Claude Code.")
+
+
+WINDOWS_LOGIN = "in MT5, File > Login to Trade Account: the account number, the password and the server, with \"Save password\" ticked. The password is typed there only, never in this chat."
 
 
 def mt5():
@@ -74,14 +86,16 @@ def mt5():
         raise ToolError("SETUP_NEEDED", setup_step(
             f"The mt5 plugin is installed, but MT5 is not set up on this computer yet: {problem}",
             "in a terminal, `mt5 install` (installs Wine, MT5 and Python, 5 to 10 minutes; it asks their Linux password once), "
-            "then `mt5 login`, then restart Claude Code. /mt5:setup checks everything and says the same."))
+            "then `mt5 login`, then restart Claude Code. /mt5:setup checks everything and says the same.",
+            windows_install()))
     if _lib is None:
         try:
             import MetaTrader5 as lib
         except ImportError:
             raise ToolError("MT5_LIBRARY_MISSING", setup_step(
                 "The MetaTrader5 Python package is not installed yet.",
-                "in a terminal, `mt5 install` (it skips what is already there), then restart Claude Code."))
+                "in a terminal, `mt5 install` (it skips what is already there), then restart Claude Code.",
+                windows_install()))
         _lib = lib
     if _lib.terminal_info() is None:
         path = os.environ.get("MT5_TERMINAL_PATH")
@@ -92,7 +106,9 @@ def mt5():
                 f"MT5 is not running, or it does not answer ({code}: {message}).",
                 "if MT5 is closed, `mt5 start` in a terminal, wait a minute and ask again. If MT5 is open, a window "
                 "inside it is probably waiting for an answer (\"Open an account\", a login box, an update): close it, "
-                "or run `mt5 login`, which restarts MT5 logged in. On a VPS, `mt5 screen` shows MT5's window."))
+                "or run `mt5 login`, which restarts MT5 logged in. On a VPS, `mt5 screen` shows MT5's window.",
+                "open MetaTrader 5 from the Start menu and log in, wait a minute and ask again. If it is open, a window inside it is "
+                "probably waiting for an answer: close it. MT5 and Claude Code must run as the same Windows user, and neither (or both) as administrator."))
     return _lib
 
 
@@ -110,7 +126,8 @@ def account_or_fail(lib):
         raise ToolError("NOT_LOGGED_IN", setup_step(
             "MT5 is running but not logged in to a trade account.",
             "in a terminal, `mt5 login`: the account number, the server exactly as the broker shows it "
-            "(for example Exness-MT5Trial9) and the password. The password is typed there only, never in this chat."))
+            "(for example Exness-MT5Trial9) and the password. The password is typed there only, never in this chat.",
+            WINDOWS_LOGIN))
     return info
 
 
@@ -662,11 +679,13 @@ def trading_gate(lib):
     if not acc.trade_allowed:
         raise ToolError("ACCOUNT_READ_ONLY", setup_step(
             "This login cannot trade: it was probably made with the investor (read-only) password, or the broker disabled trading on the account.",
-            "`mt5 login` again with the account's main (master) password."))
+            "`mt5 login` again with the account's main (master) password.",
+            WINDOWS_LOGIN + " Use the account's main (master) password."))
     if not lib.terminal_info().trade_allowed:
         raise ToolError("AUTOTRADING_DISABLED", setup_step(
             "Algo Trading is off in MT5, so MT5 refuses orders from programs. Nothing was sent.",
-            "click the Algo Trading button in MT5's toolbar so it turns green, or run `mt5 login`, which turns it on."))
+            "click the Algo Trading button in MT5's toolbar so it turns green, or run `mt5 login`, which turns it on.",
+            "click the Algo Trading button in MT5's toolbar so it turns green."))
     return settings, acc, environment
 
 
@@ -1177,6 +1196,9 @@ def set_strategy_status(args):
     settings = Settings()
     not_in_unattended_run(settings, "Changing a strategy's status")
     before = library_call(library.get, settings.library, args.get("id"))
+    if library.WINDOWS and args.get("status") == "active":
+        raise ToolError("NOT_ON_WINDOWS_YET", "Strategies cannot trade on their own on Windows yet: the plugin's background runner needs Linux (an Ubuntu VPS works). "
+                        "On Windows, Claude can still read the account, trade when the user confirms each order, and write, compile and backtest robots.")
     robot = before["executor"] == "robot"
     terminal = None
     if robot:

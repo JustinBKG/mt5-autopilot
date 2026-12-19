@@ -3,8 +3,8 @@ Tester, from the plugin's server (Windows Python, in Wine next to MT5).
 
   - The robot's code is checked, then the plugin puts a header of limits (#define CLAUDE_...) and
     its safety layer (robot/Guard.mqh, copied to MQL5/Include/ClaudeMT5) in front of it.
-  - Backtests run in a second copy of MT5, "<MT5 folder> Tester" (run-server.sh makes it, with
-    hard links: almost no disk space), because a running MT5 ignores a second start.
+  - Backtests run in a second copy of MT5, "<MT5 folder> Tester" (run-server makes it, with
+    hard links: almost no disk space; on Windows make_tester copies it to %LOCALAPPDATA%), because a running MT5 ignores a second start.
 """
 import datetime
 import glob
@@ -105,8 +105,12 @@ def _tester_failure(lines):
         return "The tester copy of MT5 wrote nothing in its journal: it did not start."
     for source, message in lines:
         if source == "Network" and "authorization" in message and "failed" in message:
-            return f"The tester copy of MT5 could not log in ({message}). Run mt5 login in a terminal, then backtest again."
+            return f"The tester copy of MT5 could not log in ({message}). " + (
+                "Log in again in MT5 (File > Login to Trade Account)" if library.WINDOWS else "Run mt5 login in a terminal") + ", then backtest again."
     if not any(source == "Network" for source, _ in lines):
+        if library.WINDOWS:
+            return ("The tester copy of MT5 did not log in: MT5 has no saved account to start with. In MT5, File > Login to "
+                    "Trade Account with \"Save password\" ticked, then backtest again.")
         if not os.environ.get("DISPLAY"):
             return ("The tester copy of MT5 stopped at once: the plugin's server has no screen to open it on. "
                     "Update the plugin (0.5.5 or later) and restart Claude Code.")
@@ -189,7 +193,21 @@ def paths(terminal):
     """Where MT5 is, from terminal_info(): (install folder, MQL5 folder, tester copy folder)."""
     install = terminal.path
     mql5 = os.path.join(terminal.data_path, "MQL5")
+    if library.WINDOWS:  # Program Files is read-only there, and MT5 keeps its data in another folder
+        return install, mql5, os.path.join(os.environ["LOCALAPPDATA"], "mt5-autopilot", os.path.basename(install.rstrip("\\/")) + " Tester")
     return install, mql5, install.rstrip("\\/") + " Tester"
+
+
+def make_tester(install, tester):
+    """Windows: the tester copy of MT5, made on first use and refreshed when MT5 was updated."""
+    os.makedirs(tester, exist_ok=True)
+    for name in ("terminal64.exe", "metatester64.exe", "MetaEditor64.exe"):
+        source, target = os.path.join(install, name), os.path.join(tester, name)
+        if not os.path.exists(source):
+            continue
+        new = os.stat(source)
+        if not os.path.exists(target) or (os.path.getsize(target), int(os.path.getmtime(target))) != (new.st_size, int(new.st_mtime)):
+            shutil.copy2(source, target)
 
 
 def compile_robot(terminal, meta, code, settings):
@@ -455,6 +473,8 @@ def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeou
     ex5 = os.path.join(mql5, "Experts", FOLDER, meta["id"] + ".ex5")
     if not os.path.exists(ex5):
         raise RobotError("NOT_COMPILED", f"Strategy {meta['id']}'s robot is not compiled: compile_robot first.")
+    if library.WINDOWS:
+        make_tester(install, tester)
     if not os.path.exists(os.path.join(tester, "terminal64.exe")):
         raise RobotError("TESTER_NOT_READY", f"The tester copy of MT5 ({tester}) is missing. Restart Claude Code: the plugin makes it when it starts.")
     if first_day:
@@ -466,7 +486,7 @@ def backtest(terminal, account, meta, symbol, start, end, model, deposit, timeou
         f.write(str(os.getpid()))
     try:
         # The tester copy uses the main MT5's accounts and servers to download price history.
-        shutil.copytree(os.path.join(install, "Config"), os.path.join(tester, "Config"), dirs_exist_ok=True)
+        shutil.copytree(os.path.join(os.path.dirname(mql5), "Config"), os.path.join(tester, "Config"), dirs_exist_ok=True)
         target = os.path.join(tester, "MQL5", "Experts", FOLDER)
         os.makedirs(target, exist_ok=True)
         shutil.copyfile(ex5, os.path.join(target, meta["id"] + ".ex5"))

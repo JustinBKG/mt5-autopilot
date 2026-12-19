@@ -2,10 +2,8 @@
   "mcpServers": {
     "mt5": {
       "type": "stdio",
-      "command": "bash",
-      "args": [
-        "${CLAUDE_PLUGIN_ROOT}/scripts/run-server.sh"
-      ],
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/run-server",
+      "args": [],
       "env": {
         "MT5_ALLOW_TRADING": "${user_config.allow_trading}",
         "MT5_ALLOW_LIVE": "${user_config.allow_live}",

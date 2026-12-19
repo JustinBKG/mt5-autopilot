@@ -39,15 +39,19 @@ class LibraryError(Exception):
         self.message = message
 
 
+# On Windows itself, not Windows Python in Wine (where scripts/run-server gives MT5_LINUX_HOME).
+WINDOWS = os.name == "nt" and not os.environ.get("MT5_LINUX_HOME")
+
+
 def native(path):
     """A Linux path as this Python can open it: under Wine the Linux root is drive Z:."""
-    if os.name == "nt" and path.startswith("/"):
+    if os.name == "nt" and not WINDOWS and path.startswith("/"):
         return "Z:" + path.replace("/", "\\")
     return path
 
 
 def base_dir(env=os.environ):
-    home = env.get("MT5_LINUX_HOME") or env.get("HOME") or "~"
+    home = env.get("USERPROFILE", "") if WINDOWS else env.get("MT5_LINUX_HOME") or env.get("HOME") or "~"
     return env.get("MT5_AUTOTRADE_DIR") or home + "/.mt5-autotrade"
 
 

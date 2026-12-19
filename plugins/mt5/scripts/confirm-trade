@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Runs confirm_trade.py (the question before every trade) with this computer's Python: on Windows,
+# Git Bash runs this file and the Python is the plugin's own. If it cannot run, the hook fails and
+# the trade is blocked (onFailure in hooks.json).
+here="$(dirname "${BASH_SOURCE[0]}")"
+if [ -n "${LOCALAPPDATA:-}" ]; then
+  python="$(cygpath -u "$LOCALAPPDATA" 2>/dev/null)/mt5-autopilot/python/python.exe"
+  exec "$python" -I "$(cygpath -w "$here/confirm_trade.py")"
+fi
+exec python3 -I "$here/confirm_trade.py"
