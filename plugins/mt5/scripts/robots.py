@@ -151,19 +151,29 @@ def restart_mt5(folder):
     return subprocess.run(["bash", os.path.join(HERE, "..", "setup", "start-mt5.sh")], capture_output=True, text=True).returncode
 
 
-def journal_lines(folder):
-    """MT5's journal of today since its last start."""
-    path = os.path.join(folder, "logs", time.strftime("%Y%m%d") + ".log")
-    if not os.path.exists(path):
-        return []
-    lines = read_utf16(path).splitlines()
-    starts = [i for i, line in enumerate(lines) if re.search(r"\tTerminal\tMetaTrader 5 .* started", line)]
-    return lines[starts[-1]:] if starts else lines
+START = re.compile(r"\t(\d\d:\d\d:\d\d)\.\d+\tTerminal\tMetaTrader 5 .* started")
+
+
+def last_session(folder):
+    """MT5's journal since its last start, and when that was (seconds since 1970, or None). The
+    journal has one file a day and MT5 runs for days: go back to the day it started."""
+    today, after = time.strftime("%Y%m%d"), []
+    for path in sorted(glob.glob(os.path.join(folder, "logs", "[0-9]*.log")), reverse=True):
+        day = os.path.basename(path)[:-4]
+        if not re.fullmatch(r"\d{8}", day) or day > today:
+            continue
+        lines = read_utf16(path).splitlines()
+        for i in range(len(lines) - 1, -1, -1):
+            match = START.search(lines[i])
+            if match:
+                return lines[i:] + after, time.mktime(time.strptime(day + match.group(1), "%Y%m%d%H:%M:%S"))
+        after = lines + after
+    return after, None
 
 
 def loaded(folder, sid):
     state = None
-    for line in journal_lines(folder):
+    for line in last_session(folder)[0]:
         if re.search(r"expert " + re.escape(sid) + r" \(.*\) loaded successfully", line):
             state = True
         elif re.search(r"expert " + re.escape(sid) + r" \(.*\) removed", line):
@@ -210,14 +220,9 @@ def activity(folder, sid, days):
 
 
 def started_ago(folder):
-    """Seconds since MT5 last started (by its journal); a large number if not today."""
-    for line in reversed(journal_lines(folder)):
-        match = re.search(r"\t(\d\d):(\d\d):(\d\d)\.\d+\tTerminal\tMetaTrader 5 .* started", line)
-        if match:
-            h, m, sec = map(int, match.groups())
-            now = time.localtime()
-            return (now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec) - (h * 3600 + m * 60 + sec)
-    return 10 ** 6
+    """Seconds since MT5 last started (by its journal); a large number if unknown."""
+    started = last_session(folder)[1]
+    return 10 ** 6 if started is None else time.time() - started
 
 
 def missing(folder, robots):

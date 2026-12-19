@@ -324,11 +324,13 @@ claude --plugin-dir ./plugins/mt5          # try without installing
   server names; found 24, among them Exness, IC Markets, Pepperstone, XM, HFM, FBS, RoboForex,
   Alpari, FxPro, Tickmill, Admirals, Octa, FTMO, Vantage, OANDA, Deriv, Darwinex and Eightcap. For
   the others (e.g. Ava, Axi, LiteFinance, InstaForex), it says how to search once by hand.
-- **0.5.7** (this version): a backtest shows about how long is left, from your earlier backtests
+- **0.5.7**: a backtest shows about how long is left, from your earlier backtests
   and the download's progress. Before starting, it checks that the broker has prices for the period,
   and gives the first day available if not. `guard_refusals` and `robot_problems` count only this
   run, no longer the day's earlier ones. A test in which MT5 had no prices (often `real_ticks`) is
   now a failure with its reason, instead of a result with 0 trades that made the robot "tested".
+- **0.5.8** (this version): MT5 no longer restarts every night when robots run. MT5 starts a new
+  journal at midnight, and the runner, reading only that one, thought the robots were not loaded.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
 - Later: Windows (MT5 without Wine) and macOS.

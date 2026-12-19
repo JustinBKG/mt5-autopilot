@@ -1066,6 +1066,30 @@ class RobotProfile(unittest.TestCase):
         if __import__("time").localtime().tm_hour * 3600 > 600:  # MT5 "started" at 00:00:01 today, over 3 minutes ago
             self.assertIn("['gold-robot']", out)
 
+    def test_robots_loaded_on_an_earlier_day(self):
+        """MT5 starts a new journal at midnight: robots loaded before are still loaded."""
+        self.settings(allow_trading=True, unattended_trading=True)
+        logs = self.mt5 / "logs"
+        logs.mkdir()
+        start = "AA\t0\t10:00:00.000\tTerminal\tMetaTrader 5 x64 build 6411 started for MetaQuotes Ltd."
+        load = "AB\t0\t10:00:05.000\tExperts\texpert gold-robot (XAUUSD,H4) loaded successfully"
+        gone = "AC\t0\t00:00:01.000\tExperts\texpert gold-robot (XAUUSD,H4) removed"
+        net = "AD\t0\t00:00:01.000\tNetwork\tconnection lost"
+
+        def check(expected, *days):  # days: the files' lines, today's first
+            for old in logs.iterdir():
+                old.unlink()
+            for back, lines in enumerate(days):
+                if lines:
+                    day = (datetime.date.today() - datetime.timedelta(days=back)).strftime("%Y%m%d")
+                    (logs / f"{day}.log").write_text("\r\n".join(lines) + "\r\n", encoding="utf-16")
+            self.assertEqual(self.run_py("print(missing(mt5_folder(), wanted(mt5_folder())[0]))").strip(), expected, days)
+
+        check("[]", None, None, [start, load])              # just after midnight: no file for today yet
+        check("[]", [net], [net], [start, load])            # running for days
+        check("['gold-robot']", [gone], None, [start, load])  # really removed today
+        check("['gold-robot']", [net], None, [start, load, start])  # the last start did not load it
+
     def test_finished_robot_is_settled_and_leaves(self):
         self.settings(allow_trading=True, unattended_trading=True)
         meta = library.get(str(self.base), "gold-robot")
