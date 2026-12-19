@@ -31,7 +31,7 @@ if library.WINDOWS:
     import winmt5
 
 SERVER_NAME = "mt5"
-SERVER_VERSION = "0.5.9"
+SERVER_VERSION = "0.6.0"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 ENVIRONMENTS = {0: "demo", 1: "contest", 2: "live"}

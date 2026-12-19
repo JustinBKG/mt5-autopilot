@@ -10,7 +10,7 @@ demo accounts only unless you allow live, a maximum lot size, a daily order cap,
 symbols, a required stop loss, a maximum daily loss and a maximum number of open positions.
 
 ```
-Claude Code ──stdio──▶ mt5_server.py (Windows Python in Wine) ──MetaTrader5──▶ MT5 terminal ──▶ broker
+Claude Code ──stdio──▶ mt5_server.py (Windows Python, in Wine on Ubuntu) ──MetaTrader5──▶ MT5 terminal ──▶ broker
 ```
 
 > **Risk warning.** Trading leveraged products such as forex and CFDs can lose more money than you
@@ -44,7 +44,8 @@ your broker (a **demo** account to start).
 
 ## Quick start (Windows)
 
-> Coming in 0.6.0: the released version (0.5.9) does not work on Windows yet.
+> New in 0.6.0. Start on a **demo** account, and please
+> [report any problem](https://github.com/JustinBKG/mt5-autopilot/issues).
 
 The same plugin, with the same commands, limits and unattended trading. You need 64-bit Windows,
 [Claude Code](https://claude.com/claude-code) logged in, and
@@ -354,12 +355,13 @@ claude --plugin-dir ./plugins/mt5          # try without installing
   now a failure with its reason, instead of a result with 0 trades that made the robot "tested".
 - **0.5.8**: MT5 no longer restarts every night when robots run. MT5 starts a new
   journal at midnight, and the runner, reading only that one, thought the robots were not loaded.
-- **0.5.9** (this version): the background runner follows plugin updates by itself, within 5 minutes
+- **0.5.9**: the background runner follows plugin updates by itself, within 5 minutes
   and between checks. A runner started by an older version needs one last
   `systemctl --user restart mt5-autotrade` (or a reboot).
+- **0.6.0** (this version): Windows, without Wine, with the same commands, limits, robots and
+  unattended trading as on Ubuntu. Nothing changes for Ubuntu users.
 - **Later**: a daily message on your phone (for example Telegram); a warning when Claude Code's login
   expires; Claude Code on your PC driving MT5 on a VPS.
-- Next release (0.6.0): Windows (MT5 without Wine), with the same features as on Ubuntu.
 - Later: macOS.
 
 ## License
